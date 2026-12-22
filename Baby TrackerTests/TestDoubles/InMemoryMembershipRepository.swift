@@ -16,6 +16,8 @@ final class InMemoryMembershipRepository: CloudKitMembershipRepository {
     }
 
     func saveMembership(_ membership: Membership) throws {
+        let otherMemberships = try loadMemberships(for: membership.childID).filter { $0.id != membership.id }
+        try MembershipValidator.validateOwnerMemberships(otherMemberships + [membership])
         store.memberships[membership.id] = membership
         registerPending(membership)
     }

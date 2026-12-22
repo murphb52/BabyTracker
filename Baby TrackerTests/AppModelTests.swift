@@ -3,6 +3,7 @@ import BabyTrackerFeature
 import BabyTrackerPersistence
 import BabyTrackerSync
 import Foundation
+import Observation
 import Testing
 
 @MainActor
@@ -1639,7 +1640,9 @@ struct AppModelTests {
         let reminderPreferenceStore = InMemoryReminderNotificationPreferenceStore(
             isReminderNotificationsEnabled: true
         )
+        let syncEngine = TestSyncEngine()
         let harness = try Harness(
+            syncEngine: syncEngine,
             reminderNotificationPreferenceStore: reminderPreferenceStore,
             localNotificationManager: notificationManager
         )
@@ -1671,8 +1674,11 @@ struct AppModelTests {
             occurredAt: refreshedEventTime,
             milkType: .formula
         )
+        syncEngine.remoteEventChangeCount += 1
 
         await harness.model.refreshSyncStatus()
+
+        #expect(harness.model.events.count == 2)
 
         #expect(notificationManager.scheduledInactivityNotifications.count == 2)
         #expect(notificationManager.scheduledInactivityNotifications.last?.childID == seed.child.id)
@@ -1941,6 +1947,226 @@ struct AppModelTests {
         #expect(harness.model.localUser == nil)
     }
 
+    // MARK: - Reusing the loaded history
+
+    @Test
+    func loggingEditingDeletingAndUndoingDoNotReloadTheHistory() throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        let seed = try harness.seedOwnerProfile()
+        let older = try harness.saveBottleFeed(
+            childID: seed.child.id,
+            userID: seed.localUser.id,
+            amountMilliliters: 90,
+            occurredAt: Date.now.addingTimeInterval(-7_200),
+            milkType: .formula
+        )
+        harness.model.load(performLaunchSync: false)
+        let loadCount = harness.eventRepository.loadTimelineCount
+
+        #expect(harness.model.logNappy(type: .wee, occurredAt: .now.addingTimeInterval(-3_600)))
+        #expect(harness.model.events.map(\.kind) == [.nappy, .bottleFeed])
+
+        // Moving the bottle to after the nappy has to move it in the list too.
+        #expect(harness.model.updateBottleFeed(
+            id: older.id,
+            amountMilliliters: 150,
+            occurredAt: .now.addingTimeInterval(-60),
+            milkType: .formula
+        ))
+        #expect(harness.model.events.map(\.kind) == [.bottleFeed, .nappy])
+        guard case let .bottleFeed(edited)? = harness.model.events.first else {
+            Issue.record("Expected the edited bottle first")
+            return
+        }
+        #expect(edited.amountMilliliters == 150)
+
+        #expect(harness.model.deleteEvent(id: older.id))
+        #expect(harness.model.events.map(\.kind) == [.nappy])
+
+        harness.model.undoLastDeletedEvent()
+        #expect(harness.model.events.map(\.kind) == [.bottleFeed, .nappy])
+
+        #expect(harness.eventRepository.loadTimelineCount == loadCount)
+
+        let shownEvents = harness.model.events
+        harness.model.load(performLaunchSync: false)
+        #expect(harness.model.events == shownEvents)
+    }
+
+    @Test
+    func startingAndEndingASleepUpdatesTheHistoryWithoutReloadingIt() throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        _ = try harness.seedOwnerProfile()
+        harness.model.load(performLaunchSync: false)
+        let loadCount = harness.eventRepository.loadTimelineCount
+        let startedAt = Date.now.addingTimeInterval(-3_600)
+
+        #expect(harness.model.startSleep(startedAt: startedAt))
+        let sleep = try #require(harness.model.activeSleep)
+        #expect(harness.model.events.map(\.id) == [sleep.id])
+
+        #expect(harness.model.endSleep(id: sleep.id, startedAt: startedAt, endedAt: .now))
+        #expect(harness.model.activeSleep == nil)
+        guard case let .sleep(ended)? = harness.model.events.first else {
+            Issue.record("Expected the ended sleep")
+            return
+        }
+        #expect(ended.endedAt != nil)
+        #expect(harness.eventRepository.loadTimelineCount == loadCount)
+    }
+
+    @Test
+    func loggingAFoodAndSavingItAsAPresetDoesNotReloadTheHistory() throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        _ = try harness.seedOwnerProfile()
+        harness.model.load(performLaunchSync: false)
+        let loadCount = harness.eventRepository.loadTimelineCount
+
+        #expect(harness.model.logFood(
+            occurredAt: .now,
+            foodName: "Porridge",
+            amount: 2,
+            unit: .grams,
+            customUnitLabel: nil,
+            saveAsPreset: true
+        ))
+
+        #expect(harness.model.events.map(\.kind) == [.food])
+        #expect(harness.model.foodPresets.map(\.foodName) == ["Porridge"])
+        #expect(harness.eventRepository.loadTimelineCount == loadCount)
+    }
+
+    @Test
+    func aSavedEventOfAHiddenKindStaysHidden() throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        _ = try harness.seedOwnerProfile()
+        harness.model.load(performLaunchSync: false)
+        harness.model.setEventKindEnabled(.nappy, isEnabled: false)
+
+        #expect(harness.model.logNappy(type: .wee, occurredAt: .now))
+        #expect(harness.model.events.isEmpty)
+
+        harness.model.setEventKindEnabled(.nappy, isEnabled: true)
+        #expect(harness.model.events.map(\.kind) == [.nappy])
+    }
+
+    @Test
+    func movingAroundTheTimelineDoesNotReloadTheHistory() throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        let seed = try harness.seedOwnerProfile()
+        let yesterday = try #require(Calendar.autoupdatingCurrent.date(byAdding: .day, value: -1, to: .now))
+        _ = try harness.saveNappy(
+            childID: seed.child.id,
+            userID: seed.localUser.id,
+            type: .wee,
+            occurredAt: yesterday,
+            pooColor: nil
+        )
+        harness.model.load(performLaunchSync: false)
+        let loadCount = harness.eventRepository.loadTimelineCount
+
+        harness.model.showPreviousTimelineDay()
+        #expect(!selectedTimelineItems(
+            pages: harness.model.timelinePages,
+            selectedDay: harness.model.timelineSelectedDay
+        ).isEmpty)
+        harness.model.showNextTimelineDay()
+        harness.model.toggleTimelineDisplayMode()
+        harness.model.updateEventFilter(.empty)
+
+        #expect(harness.eventRepository.loadTimelineCount == loadCount)
+    }
+
+    @Test
+    func aSyncReloadsTheHistoryOnlyWhenItAppliedChanges() async throws {
+        let syncEngine = TestSyncEngine()
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+
+        let seed = try harness.seedOwnerProfile()
+        harness.model.load(performLaunchSync: false)
+        let loadCount = harness.eventRepository.loadTimelineCount
+
+        await harness.model.refreshSyncStatus()
+        #expect(harness.eventRepository.loadTimelineCount == loadCount)
+
+        _ = try harness.saveBottleFeed(
+            childID: seed.child.id,
+            userID: seed.localUser.id,
+            amountMilliliters: 120,
+            occurredAt: .now,
+            milkType: .formula
+        )
+        syncEngine.remoteEventChangeCount += 1
+
+        await harness.model.refreshSyncStatus()
+        #expect(harness.model.events.count == 1)
+    }
+
+    @Test
+    func changesFromASyncNobodyWaitedForAppearWithTheNextSave() throws {
+        let syncEngine = TestSyncEngine()
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+
+        let seed = try harness.seedOwnerProfile()
+        harness.model.load(performLaunchSync: false)
+
+        // Stands in for the sync that runs as the app goes to the background,
+        // which doesn't refresh the screens when it finishes.
+        _ = try harness.saveBottleFeed(
+            childID: seed.child.id,
+            userID: seed.localUser.id,
+            amountMilliliters: 120,
+            occurredAt: .now.addingTimeInterval(-60),
+            milkType: .formula
+        )
+        syncEngine.remoteEventChangeCount += 1
+
+        #expect(harness.model.logNappy(type: .wee, occurredAt: .now))
+        #expect(harness.model.events.map(\.kind) == [.nappy, .bottleFeed])
+    }
+
+    @Test
+    func aSyncThatBringsNothingNewDoesNotRedrawTheEvents() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+
+        let seed = try harness.seedOwnerProfile()
+        _ = try harness.saveBottleFeed(
+            childID: seed.child.id,
+            userID: seed.localUser.id,
+            amountMilliliters: 120,
+            occurredAt: .now,
+            milkType: .formula
+        )
+        harness.model.load(performLaunchSync: false)
+
+        let didChange = ChangeFlag()
+        withObservationTracking {
+            _ = harness.model.events
+            _ = harness.model.timelinePages
+            _ = harness.model.currentChild
+            _ = harness.model.route
+        } onChange: {
+            didChange.value = true
+        }
+
+        await harness.model.refreshSyncStatus()
+
+        #expect(!didChange.value)
+    }
+
     // MARK: - Background refresh
 
     @Test
@@ -2043,6 +2269,86 @@ struct AppModelTests {
         await Task.yield()
 
         #expect(syncEngine.refreshAfterLocalWriteCount == 0)
+    }
+
+    // MARK: - History download screen
+
+    @Test
+    func theDownloadScreenShowsProgressAndClosesWhenTheLaunchSyncFinishes() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 100)
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        var stateDuringSync: HistoryDownloadState?
+        syncEngine.syncWork = { [model = harness.model] in
+            syncEngine.onHistoryDownloadProgress?(HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 40))
+            stateDuringSync = model.historyDownload.state
+            syncEngine.unfinishedHistoryDownload = nil
+        }
+        harness.model.load()
+
+        #expect(harness.model.historyDownload.state == HistoryDownloadState(phase: .downloading, fractionCompleted: 0))
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake)
+
+        try await waitUntil { harness.model.historyDownload.state == nil }
+
+        #expect(stateDuringSync == HistoryDownloadState(phase: .downloading, fractionCompleted: 0.6))
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake == false)
+    }
+
+    @Test
+    func aFailedDownloadCanBeTriedAgain() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 50)
+        syncEngine.statusSummary = SyncStatusSummary(state: .failed, lastErrorDescription: "Offline")
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        harness.model.load()
+        try await waitUntil { harness.model.historyDownload.state?.phase == .stopped }
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake == false)
+
+        syncEngine.statusSummary = SyncStatusSummary()
+        syncEngine.syncWork = { syncEngine.unfinishedHistoryDownload = nil }
+        harness.model.retryHistoryDownload()
+
+        try await waitUntil { harness.model.historyDownload.state == nil }
+    }
+
+    @Test
+    func theDownloadScreenDoesNotShowWhenThereIsNothingToDownload() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        harness.model.load()
+
+        #expect(harness.model.historyDownload.state == nil)
+    }
+
+    @Test
+    func stoppingASleepFromTheLiveActivityClosesTheDownloadScreen() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 50)
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+        harness.model.load()
+
+        harness.model.requestSleepSheetPresentation()
+
+        #expect(harness.model.historyDownload.state == nil)
+    }
+
+    /// Lets work started on the main actor run until `condition` holds.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
     }
 
     private func selectedTimelineItems(
@@ -2368,12 +2674,26 @@ extension AppModelTests {
     @MainActor
     private class TestSyncEngine: CloudKitSyncControlling {
         var statusSummary = SyncStatusSummary()
+        var remoteEventChangeCount = 0
         var refreshForegroundSummary: SyncStatusSummary?
         var remoteNotificationSummary: SyncStatusSummary?
         private(set) var refreshAfterLocalWriteCount = 0
+        var onHistoryDownloadProgress: ((HistoryDownloadProgress) -> Void)?
+        var unfinishedHistoryDownload: HistoryDownloadProgress?
+        /// Runs in place of the work of a launch or foreground sync.
+        var syncWork: (@MainActor () async -> Void)?
 
         func prepareForLaunch() async -> SyncStatusSummary {
-            statusSummary
+            await syncWork?()
+            return statusSummary
+        }
+
+        func loadHistoryDownloadProgress() throws -> HistoryDownloadProgress? {
+            unfinishedHistoryDownload
+        }
+
+        func requireHistoryDownload() throws {
+            unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 100)
         }
 
         func refreshAfterLocalWrite() async -> SyncStatusSummary {
@@ -2382,6 +2702,7 @@ extension AppModelTests {
         }
 
         func refreshForeground() async -> SyncStatusSummary {
+            await syncWork?()
             let summary = refreshForegroundSummary ?? statusSummary
             statusSummary = summary
             return summary
@@ -2418,6 +2739,12 @@ extension AppModelTests {
         func leaveShare(childID: UUID) async throws {}
 
         func hardDeleteChildCloudData(childID: UUID) async throws {}
+    }
+
+    /// `withObservationTracking` calls back from a `@Sendable` closure. Every
+    /// change in these tests happens on the main actor.
+    private final class ChangeFlag: @unchecked Sendable {
+        var value = false
     }
 
     /// Stands in for a CloudKit request that stalls in the background — the

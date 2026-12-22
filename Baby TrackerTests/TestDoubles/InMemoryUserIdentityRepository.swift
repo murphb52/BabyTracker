@@ -49,6 +49,7 @@ final class InMemoryUserIdentityRepository: CloudKitUserIdentityRepository {
         guard var localUser = try loadLocalUser() else { return nil }
         let normalizedRecordName = recordName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedRecordName.isEmpty else { return localUser }
+        guard localUser.cloudKitUserRecordName != normalizedRecordName else { return localUser }
         localUser.cloudKitUserRecordName = normalizedRecordName
         try saveLocalUser(localUser)
         return localUser

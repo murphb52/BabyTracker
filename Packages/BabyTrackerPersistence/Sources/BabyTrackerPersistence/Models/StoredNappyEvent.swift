@@ -3,7 +3,7 @@ import SwiftData
 
 @Model
 final class StoredNappyEvent {
-    #Index<StoredNappyEvent>([\.childID], [\.childID, \.occurredAt])
+    #Index<StoredNappyEvent>([\.childID], [\.childID, \.occurredAt], [\.id], [\.lastSyncedAt])
 
     var id: UUID = UUID()
     var childID: UUID = UUID()
@@ -62,5 +62,23 @@ final class StoredNappyEvent {
         self.syncStateRawValue = syncStateRawValue
         self.lastSyncedAt = lastSyncedAt
         self.lastSyncErrorCode = lastSyncErrorCode
+    }
+}
+
+extension StoredNappyEvent: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .nappyEvent, recordID: id, childID: childID)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredNappyEvent> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredNappyEvent> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredNappyEvent> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
     }
 }

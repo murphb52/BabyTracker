@@ -61,3 +61,21 @@ final class StoredChild {
         self.lastSyncErrorCode = lastSyncErrorCode
     }
 }
+
+extension StoredChild: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .child, recordID: id, childID: id)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredChild> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredChild> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredChild> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
+    }
+}

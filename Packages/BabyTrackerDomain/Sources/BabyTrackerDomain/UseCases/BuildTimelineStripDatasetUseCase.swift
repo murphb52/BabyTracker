@@ -35,16 +35,11 @@ public struct BuildTimelineStripDatasetUseCase {
 
         let firstDay = min(minimumStartDay, earliestEventStart ?? minimumStartDay)
 
-        var columns: [TimelineStripDayColumn] = []
+        var dayStarts: [Date] = []
         var currentDay = firstDay
 
         while currentDay <= today {
-            columns.append(
-                TimelineStripDayColumn(
-                    date: currentDay,
-                    slots: Array(repeating: TimelineStripSlot(kind: nil), count: slotsPerDay)
-                )
-            )
+            dayStarts.append(currentDay)
 
             guard let nextDay = calendar.date(byAdding: .day, value: 1, to: currentDay) else {
                 break
@@ -52,10 +47,17 @@ public struct BuildTimelineStripDatasetUseCase {
             currentDay = nextDay
         }
 
+        // Calendar arithmetic is slow, so work out the day boundaries once
+        // rather than for every event.
+        let dayEnds = dayStarts.map { calendar.date(byAdding: .day, value: 1, to: $0) ?? $0 }
+        let emptyDay = Array(repeating: TimelineStripSlot(kind: nil), count: slotsPerDay)
+        var slotsByDay = Array(repeating: emptyDay, count: dayStarts.count)
+
         for event in events {
-            apply(event: event, to: &columns, calendar: calendar, now: now)
+            apply(event: event, to: &slotsByDay, dayStarts: dayStarts, dayEnds: dayEnds, now: now)
         }
 
+        let columns = zip(dayStarts, slotsByDay).map { TimelineStripDayColumn(date: $0, slots: $1) }
         let todayIndex = columns.lastIndex(where: { calendar.isDateInToday($0.date) }) ?? max(0, columns.count - 1)
 
         return TimelineStripDataset(columns: columns, todayIndex: todayIndex)
@@ -67,23 +69,17 @@ public struct BuildTimelineStripDatasetUseCase {
 
     private func apply(
         event: BabyEvent,
-        to columns: inout [TimelineStripDayColumn],
-        calendar: Calendar,
+        to slotsByDay: inout [[TimelineStripSlot]],
+        dayStarts: [Date],
+        dayEnds: [Date],
         now: Date
     ) {
         let eventStart = timelineStartDate(for: event)
         let eventEnd = max(eventStart, timelineEndDate(for: event, now: now))
 
-        guard let firstIndex = columns.firstIndex(where: { day in
-            let dayEnd = calendar.date(byAdding: .day, value: 1, to: day.date) ?? day.date
-            return dayEnd > eventStart
-        }) else {
-            return
-        }
-
-        for index in firstIndex..<columns.count {
-            let dayStart = columns[index].date
-            let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
+        for index in firstDayIndex(endingAfter: eventStart, in: dayEnds)..<dayEnds.count {
+            let dayStart = dayStarts[index]
+            let dayEnd = dayEnds[index]
 
             if dayStart >= eventEnd {
                 break
@@ -105,20 +101,32 @@ public struct BuildTimelineStripDatasetUseCase {
                 continue
             }
 
-            var updatedSlots = columns[index].slots
-
             for slot in startSlot..<endSlot {
-                let existingKind = updatedSlots[slot].kind
+                let existingKind = slotsByDay[index][slot].kind
                 if priority(of: event.kind) >= priority(of: existingKind) {
-                    updatedSlots[slot] = TimelineStripSlot(kind: event.kind)
+                    slotsByDay[index][slot] = TimelineStripSlot(kind: event.kind)
                 }
             }
-
-            columns[index] = TimelineStripDayColumn(
-                date: columns[index].date,
-                slots: updatedSlots
-            )
         }
+    }
+
+    /// Binary search for the first day that ends after `date`, or the number of
+    /// days when there is none. A linear search here made the strip's cost grow
+    /// with the square of the history.
+    private func firstDayIndex(endingAfter date: Date, in dayEnds: [Date]) -> Int {
+        var lowerBound = 0
+        var upperBound = dayEnds.count
+
+        while lowerBound < upperBound {
+            let middle = (lowerBound + upperBound) / 2
+            if dayEnds[middle] > date {
+                upperBound = middle
+            } else {
+                lowerBound = middle + 1
+            }
+        }
+
+        return lowerBound
     }
 
     private func priority(of kind: BabyEventKind?) -> Int {

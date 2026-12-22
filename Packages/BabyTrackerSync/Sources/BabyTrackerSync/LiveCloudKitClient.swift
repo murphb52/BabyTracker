@@ -130,10 +130,20 @@ public struct LiveCloudKitClient: CloudKitClient {
             since: try token(from: tokenData)
         )
 
+        var modifiedRecords: [CKRecord] = []
+        var failedRecordIDs: [CKRecord.ID] = []
+        for (recordID, result) in changes.modificationResultsByID {
+            switch result {
+            case let .success(modification):
+                modifiedRecords.append(modification.record)
+            case .failure:
+                failedRecordIDs.append(recordID)
+            }
+        }
+
         return CloudKitRecordZoneChangeSet(
-            modifiedRecords: changes.modificationResultsByID.compactMap { _, result in
-                try? result.get().record
-            },
+            modifiedRecords: modifiedRecords,
+            failedRecordIDs: failedRecordIDs,
             deletions: changes.deletions.map { deletion in
                 CloudKitRecordZoneDeletion(
                     recordID: deletion.recordID,

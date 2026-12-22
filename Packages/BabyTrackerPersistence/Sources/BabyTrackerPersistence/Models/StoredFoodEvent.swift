@@ -3,7 +3,7 @@ import SwiftData
 
 @Model
 final class StoredFoodEvent {
-    #Index<StoredFoodEvent>([\.childID], [\.childID, \.occurredAt])
+    #Index<StoredFoodEvent>([\.childID], [\.childID, \.occurredAt], [\.id], [\.lastSyncedAt])
 
     var id: UUID = UUID()
     var childID: UUID = UUID()
@@ -41,5 +41,23 @@ final class StoredFoodEvent {
         self.syncStateRawValue = syncStateRawValue
         self.lastSyncedAt = lastSyncedAt
         self.lastSyncErrorCode = lastSyncErrorCode
+    }
+}
+
+extension StoredFoodEvent: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .foodEvent, recordID: id, childID: childID)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredFoodEvent> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredFoodEvent> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredFoodEvent> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
     }
 }

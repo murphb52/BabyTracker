@@ -15,6 +15,24 @@ public enum CloudKitConfiguration {
     public static let bathRecordType = "BathEvent"
     public static let medicationRecordType = "MedicationEvent"
 
+    /// Every record type the sync engine reads from a child's zone. Pulls skip
+    /// any type missing from this list.
+    static let syncedRecordTypes = [
+        childRecordType,
+        userRecordType,
+        membershipRecordType,
+        breastFeedRecordType,
+        bottleFeedRecordType,
+        foodRecordType,
+        foodPresetRecordType,
+        sleepRecordType,
+        nappyRecordType,
+        bathRecordType,
+        medicationRecordType,
+    ]
+
+    static let syncedRecordTypesIdentifier = syncedRecordTypes.sorted().joined(separator: ",")
+
     public static func container() -> CKContainer {
         CKContainer(identifier: containerIdentifier)
     }

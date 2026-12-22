@@ -60,7 +60,7 @@ public final class SwiftDataChildRepository: CloudKitChildRepository {
             modelContext.insert(storedChild)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     public func loadCloudKitChildContext(id: UUID) throws -> CloudKitChildContext? {
@@ -88,7 +88,7 @@ public final class SwiftDataChildRepository: CloudKitChildRepository {
         storedChild.cloudKitZoneOwnerName = context.zoneID.ownerName
         storedChild.cloudKitShareRecordName = context.shareRecordName
         storedChild.cloudKitDatabaseScopeRawValue = context.databaseScope == .shared ? "shared" : "private"
-        try saveChanges()
+        try store.saveChanges()
     }
 
     /// Deletes all data associated with a child: memberships, all event types, and the child record itself.
@@ -134,7 +134,7 @@ public final class SwiftDataChildRepository: CloudKitChildRepository {
             modelContext.delete(child)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     private var modelContext: ModelContext {
@@ -187,12 +187,6 @@ public final class SwiftDataChildRepository: CloudKitChildRepository {
     private func decodeBottleAmounts(_ json: String?) -> [Int]? {
         guard let json, let data = json.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode([Int].self, from: data)
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges {
-            try modelContext.save()
-        }
     }
 
     private func sortChildren(_ left: Child, _ right: Child) -> Bool {

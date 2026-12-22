@@ -16,4 +16,9 @@ public protocol CloudKitRecordMetadataRepository: AnyObject {
         for recordID: CKRecord.ID,
         databaseScope: CKDatabase.Scope
     ) throws
+    /// How many of the zone's records this device has seen.
+    func countRecords(
+        in zoneID: CKRecordZone.ID,
+        databaseScope: CKDatabase.Scope
+    ) throws -> Int
 }

@@ -672,4 +672,28 @@ struct TodaySummaryCalculatorTests {
         #expect(data.dirtyNappyCount == 1)
         #expect(data.mixedNappyCount == 1)
     }
+
+    @Test
+    func loggingStreakCountsBackFromTheSelectedDayAndStopsAtAGap() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let childID = UUID()
+        let userID = UUID()
+        // The 8th is after the selected day, and nothing was logged on the 4th.
+        let loggedDays = [8, 7, 7, 6, 5, 3]
+        let events: [BabyEvent] = try loggedDays.map { day in
+            let occurredAt = try #require(calendar.date(from: DateComponents(year: 2026, month: 4, day: day)))
+            return .nappy(try NappyEvent(
+                metadata: EventMetadata(childID: childID, occurredAt: occurredAt, createdBy: userID),
+                type: .wee
+            ))
+        }
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 4, day: 7, hour: 12)))
+
+        let data = TodaySummaryCalculator.makeData(from: events, now: now, calendar: calendar)
+
+        #expect(data.loggingStreakDays == 3)
+        // Midnight belongs to the day it starts, not the one it ends.
+        #expect(data.totalNappies == 2)
+    }
 }

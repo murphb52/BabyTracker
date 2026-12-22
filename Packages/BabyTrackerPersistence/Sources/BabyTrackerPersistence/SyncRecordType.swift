@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SyncRecordType: String, Equatable, Sendable {
+public enum SyncRecordType: String, CaseIterable, Equatable, Sendable {
     case child
     case user
     case membership
