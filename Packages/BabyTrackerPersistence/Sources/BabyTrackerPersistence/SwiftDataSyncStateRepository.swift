@@ -70,6 +70,7 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
         storedAnchor.tokenData = anchor.tokenData
         storedAnchor.lastSyncAt = anchor.lastSyncAt
         storedAnchor.recordTypesIdentifier = anchor.recordTypesIdentifier
+        storedAnchor.historyDownloadRecordCount = anchor.historyDownloadRecordCount
 
         if existingAnchor == nil {
             modelContext.insert(storedAnchor)
@@ -101,7 +102,8 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
             },
             tokenData: storedAnchor.tokenData,
             lastSyncAt: storedAnchor.lastSyncAt,
-            recordTypesIdentifier: storedAnchor.recordTypesIdentifier
+            recordTypesIdentifier: storedAnchor.recordTypesIdentifier,
+            historyDownloadRecordCount: storedAnchor.historyDownloadRecordCount
         )
     }
 

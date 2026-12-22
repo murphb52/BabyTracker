@@ -30,6 +30,14 @@ final class InMemoryCloudKitRecordMetadataRepository: CloudKitRecordMetadataRepo
         systemFields.removeValue(forKey: key(for: recordID, scope: databaseScope))
     }
 
+    func countRecords(
+        in zoneID: CKRecordZone.ID,
+        databaseScope: CKDatabase.Scope
+    ) throws -> Int {
+        let zoneSuffix = key(for: CKRecord.ID(recordName: "", zoneID: zoneID), scope: databaseScope)
+        return systemFields.keys.filter { $0.hasSuffix(zoneSuffix) }.count
+    }
+
     private func key(for recordID: CKRecord.ID, scope: CKDatabase.Scope) -> String {
         let scopeString = scope == .shared ? "shared" : "private"
         return "\(recordID.recordName)-\(recordID.zoneID.zoneName)-\(scopeString)"
