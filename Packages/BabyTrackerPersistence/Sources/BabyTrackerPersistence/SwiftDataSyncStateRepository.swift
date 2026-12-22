@@ -64,6 +64,7 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
         storedAnchor.ownerName = anchor.zoneID?.ownerName
         storedAnchor.tokenData = anchor.tokenData
         storedAnchor.lastSyncAt = anchor.lastSyncAt
+        storedAnchor.recordTypesIdentifier = anchor.recordTypesIdentifier
 
         if existingAnchor == nil {
             modelContext.insert(storedAnchor)
@@ -94,7 +95,8 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
                 )
             },
             tokenData: storedAnchor.tokenData,
-            lastSyncAt: storedAnchor.lastSyncAt
+            lastSyncAt: storedAnchor.lastSyncAt,
+            recordTypesIdentifier: storedAnchor.recordTypesIdentifier
         )
     }
 

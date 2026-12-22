@@ -935,7 +935,10 @@ public final class CloudKitSyncEngine {
             zoneName: context.zoneID.zoneName,
             ownerName: context.zoneID.ownerName
         )
-        var tokenData = anchor?.tokenData
+        // A token saved before this version could read every current record type
+        // has already moved past the records it skipped, so start again.
+        let canResume = anchor?.recordTypesIdentifier == CloudKitConfiguration.syncedRecordTypesIdentifier
+        var tokenData = canResume ? anchor?.tokenData : nil
         var hasMorePages = true
 
         while hasMorePages {
@@ -1032,7 +1035,8 @@ public final class CloudKitSyncEngine {
                     databaseScope: context.databaseScope,
                     zoneID: context.zoneID,
                     tokenData: changes.tokenData,
-                    lastSyncAt: .now
+                    lastSyncAt: .now,
+                    recordTypesIdentifier: CloudKitConfiguration.syncedRecordTypesIdentifier
                 )
             )
         }
@@ -1045,6 +1049,10 @@ public final class CloudKitSyncEngine {
     }
 
     private func save(record: CKRecord, within context: CloudKitChildContext) throws {
+        guard CloudKitConfiguration.syncedRecordTypes.contains(record.recordType) else {
+            return
+        }
+
         try recordMetadataRepository.saveSystemFields(
             CloudKitSystemFieldsCoder.encode(record),
             for: record.recordID,

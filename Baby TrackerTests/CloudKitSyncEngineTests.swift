@@ -800,6 +800,32 @@ struct CloudKitSyncEngineTests {
     }
 
     @Test
+    func aTokenSavedByAnOlderVersionTriggersOneFullDownload() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        try await harness.seedRemoteBottleFeed(
+            child: family.child,
+            authoredBy: UUID(),
+            occurredAt: Date(timeIntervalSince1970: 9_000)
+        )
+
+        // The older version skipped a record it didn't know, then moved its
+        // token past it.
+        await harness.client.pageZoneChanges(pageSize: 100)
+        try harness.syncStateRepository.saveAnchor(
+            SyncAnchor(databaseScope: .private, zoneID: family.zoneID, tokenData: Data("100".utf8))
+        )
+        await harness.client.resetZoneChangeRequests()
+
+        _ = await harness.syncEngine.refreshForeground()
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(await harness.client.zoneChangeRequests.map(\.tokenWasNil) == [true, false])
+        #expect(try harness.eventRepository.loadTimeline(for: family.child.id, includingDeleted: false).count == 1)
+    }
+
+    @Test
     func anUnreadableRecordDoesNotStopThePull() async throws {
         let harness = SyncEngineHarness()
         defer { harness.cleanUp() }
