@@ -19,21 +19,14 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
     }
 
     public func loadPendingRecords() throws -> [SyncRecordReference] {
-        var records: [SyncRecordReference] = []
+        try unsyncedModels()
+            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
+            .map(\.syncReference)
+    }
 
-        records.append(contentsOf: try pendingChildren())
-        records.append(contentsOf: try pendingUsers())
-        records.append(contentsOf: try pendingMemberships())
-        records.append(contentsOf: try pendingBreastFeeds())
-        records.append(contentsOf: try pendingBottleFeeds())
-        records.append(contentsOf: try pendingFoodEvents())
-        records.append(contentsOf: try pendingFoodPresets())
-        records.append(contentsOf: try pendingSleepEvents())
-        records.append(contentsOf: try pendingNappyEvents())
-        records.append(contentsOf: try pendingBathEvents())
-        records.append(contentsOf: try pendingMedicationEvents())
-
-        return records
+    public func isPendingSync(_ record: SyncRecordReference) throws -> Bool {
+        let model = try fetchModel(modelType(for: record.recordType), id: record.recordID)
+        return model?.syncStateRawValue == SyncState.pendingSync.rawValue
     }
 
     public func updateSyncState(
@@ -42,54 +35,18 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
         lastSyncedAt: Date?,
         lastSyncErrorCode: String?
     ) throws {
-        switch record.recordType {
-        case .child:
-            if let model = try fetchChild(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .user:
-            if let model = try fetchUser(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .membership:
-            if let model = try fetchMembership(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .breastFeedEvent:
-            if let model = try fetchBreastFeed(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .bottleFeedEvent:
-            if let model = try fetchBottleFeed(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .foodEvent:
-            if let model = try fetchFoodEvent(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .foodPreset:
-            if let model = try fetchFoodPreset(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .sleepEvent:
-            if let model = try fetchSleep(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .nappyEvent:
-            if let model = try fetchNappy(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .bathEvent:
-            if let model = try fetchBath(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
-        case .medicationEvent:
-            if let model = try fetchMedication(id: record.recordID) {
-                apply(state: state, lastSyncedAt: lastSyncedAt, lastSyncErrorCode: lastSyncErrorCode, to: model)
-            }
+        guard let model = try fetchModel(modelType(for: record.recordType), id: record.recordID) else {
+            return
         }
 
-        try saveChanges()
+        model.syncStateRawValue = state.rawValue
+        model.lastSyncedAt = lastSyncedAt
+        model.lastSyncErrorCode = lastSyncErrorCode
+        try store.saveChanges()
+    }
+
+    public func performBatch(_ work: () throws -> Void) throws {
+        try store.performBatch(work)
     }
 
     public func saveAnchor(_ anchor: SyncAnchor) throws {
@@ -112,12 +69,14 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
         storedAnchor.ownerName = anchor.zoneID?.ownerName
         storedAnchor.tokenData = anchor.tokenData
         storedAnchor.lastSyncAt = anchor.lastSyncAt
+        storedAnchor.recordTypesIdentifier = anchor.recordTypesIdentifier
+        storedAnchor.historyDownloadRecordCount = anchor.historyDownloadRecordCount
 
         if existingAnchor == nil {
             modelContext.insert(storedAnchor)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     public func loadAnchor(
@@ -142,19 +101,17 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
                 )
             },
             tokenData: storedAnchor.tokenData,
-            lastSyncAt: storedAnchor.lastSyncAt
+            lastSyncAt: storedAnchor.lastSyncAt,
+            recordTypesIdentifier: storedAnchor.recordTypesIdentifier,
+            historyDownloadRecordCount: storedAnchor.historyDownloadRecordCount
         )
     }
 
     public func loadStatusSummary() throws -> SyncStatusSummary {
-        let syncStates = try allSyncStates()
-        let pendingCount = syncStates.filter { $0 == .pendingSync }.count
-        let lastSyncAt = try allLastSyncedAt()
-            .compactMap { $0 }
-            .max()
-        let lastErrorDescription = try allLastErrorCodes()
-            .compactMap { $0 }
-            .last
+        // Only records that aren't up to date affect the state, count or error,
+        // so the rest of the history never needs loading.
+        let unsyncedModels = try unsyncedModels()
+        let syncStates = unsyncedModels.compactMap { SyncState(rawValue: $0.syncStateRawValue) }
 
         let state: SyncState
         if syncStates.contains(.syncing) {
@@ -169,124 +126,64 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
 
         return SyncStatusSummary(
             state: state,
-            pendingRecordCount: pendingCount,
-            lastSyncAt: lastSyncAt,
-            lastErrorDescription: lastErrorDescription
+            pendingRecordCount: syncStates.filter { $0 == .pendingSync }.count,
+            lastSyncAt: try Self.trackedModelTypes.compactMap { try latestSyncDate($0) }.max(),
+            lastErrorDescription: unsyncedModels.compactMap(\.lastSyncErrorCode).last
         )
     }
+
+    private static let trackedModelTypes: [any SyncTrackedModel.Type] = [
+        StoredChild.self,
+        StoredUserIdentity.self,
+        StoredMembership.self,
+        StoredBreastFeedEvent.self,
+        StoredBottleFeedEvent.self,
+        StoredFoodEvent.self,
+        StoredFoodPreset.self,
+        StoredSleepEvent.self,
+        StoredNappyEvent.self,
+        StoredBathEvent.self,
+        StoredMedicationEvent.self,
+    ]
 
     private var modelContext: ModelContext {
         store.modelContainer.mainContext
     }
 
-    private func pendingChildren() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredChild>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .child, recordID: $0.id, childID: $0.id) }
+    private func modelType(for recordType: SyncRecordType) -> any SyncTrackedModel.Type {
+        switch recordType {
+        case .child: StoredChild.self
+        case .user: StoredUserIdentity.self
+        case .membership: StoredMembership.self
+        case .breastFeedEvent: StoredBreastFeedEvent.self
+        case .bottleFeedEvent: StoredBottleFeedEvent.self
+        case .foodEvent: StoredFoodEvent.self
+        case .foodPreset: StoredFoodPreset.self
+        case .sleepEvent: StoredSleepEvent.self
+        case .nappyEvent: StoredNappyEvent.self
+        case .bathEvent: StoredBathEvent.self
+        case .medicationEvent: StoredMedicationEvent.self
+        }
     }
 
-    private func pendingUsers() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredUserIdentity>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .user, recordID: $0.id) }
+    private func unsyncedModels() throws -> [any SyncTrackedModel] {
+        try Self.trackedModelTypes.flatMap { try fetchUnsyncedModels($0) }
     }
 
-    private func pendingMemberships() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredMembership>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .membership, recordID: $0.id, childID: $0.childID) }
+    private func fetchUnsyncedModels<Model: SyncTrackedModel>(_ type: Model.Type) throws -> [any SyncTrackedModel] {
+        try modelContext.fetch(
+            FetchDescriptor(predicate: Model.notInSyncState(SyncState.upToDate.rawValue))
+        )
     }
 
-    private func pendingBreastFeeds() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredBreastFeedEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .breastFeedEvent, recordID: $0.id, childID: $0.childID) }
+    private func fetchModel<Model: SyncTrackedModel>(_ type: Model.Type, id: UUID) throws -> (any SyncTrackedModel)? {
+        try modelContext.fetch(FetchDescriptor(predicate: Model.matching(id: id))).first
     }
 
-    private func pendingBottleFeeds() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredBottleFeedEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .bottleFeedEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingFoodEvents() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredFoodEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .foodEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingFoodPresets() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredFoodPreset>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .foodPreset, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingSleepEvents() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredSleepEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .sleepEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingNappyEvents() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredNappyEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .nappyEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingBathEvents() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredBathEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .bathEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func pendingMedicationEvents() throws -> [SyncRecordReference] {
-        try modelContext.fetch(FetchDescriptor<StoredMedicationEvent>())
-            .filter { $0.syncStateRawValue == SyncState.pendingSync.rawValue }
-            .map { SyncRecordReference(recordType: .medicationEvent, recordID: $0.id, childID: $0.childID) }
-    }
-
-    private func fetchChild(id: UUID) throws -> StoredChild? {
-        try modelContext.fetch(FetchDescriptor<StoredChild>()).first { $0.id == id }
-    }
-
-    private func fetchUser(id: UUID) throws -> StoredUserIdentity? {
-        try modelContext.fetch(FetchDescriptor<StoredUserIdentity>()).first { $0.id == id }
-    }
-
-    private func fetchMembership(id: UUID) throws -> StoredMembership? {
-        try modelContext.fetch(FetchDescriptor<StoredMembership>()).first { $0.id == id }
-    }
-
-    private func fetchBreastFeed(id: UUID) throws -> StoredBreastFeedEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredBreastFeedEvent>()).first { $0.id == id }
-    }
-
-    private func fetchBottleFeed(id: UUID) throws -> StoredBottleFeedEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredBottleFeedEvent>()).first { $0.id == id }
-    }
-
-    private func fetchFoodEvent(id: UUID) throws -> StoredFoodEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredFoodEvent>()).first { $0.id == id }
-    }
-
-    private func fetchFoodPreset(id: UUID) throws -> StoredFoodPreset? {
-        try modelContext.fetch(FetchDescriptor<StoredFoodPreset>()).first { $0.id == id }
-    }
-
-    private func fetchSleep(id: UUID) throws -> StoredSleepEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredSleepEvent>()).first { $0.id == id }
-    }
-
-    private func fetchNappy(id: UUID) throws -> StoredNappyEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredNappyEvent>()).first { $0.id == id }
-    }
-
-    private func fetchBath(id: UUID) throws -> StoredBathEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredBathEvent>()).first { $0.id == id }
-    }
-
-    private func fetchMedication(id: UUID) throws -> StoredMedicationEvent? {
-        try modelContext.fetch(FetchDescriptor<StoredMedicationEvent>()).first { $0.id == id }
+    private func latestSyncDate<Model: SyncTrackedModel>(_ type: Model.Type) throws -> Date? {
+        var descriptor = FetchDescriptor<Model>(sortBy: [Model.mostRecentlySyncedFirst])
+        descriptor.fetchLimit = 1
+        return try modelContext.fetch(descriptor).first?.lastSyncedAt
     }
 
     private func fetchAnchor(
@@ -300,168 +197,5 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
                 anchor.zoneName == zoneName &&
                 anchor.ownerName == ownerName
             }
-    }
-
-    private func allSyncStates() throws -> [SyncState] {
-        var rawValues: [String] = []
-
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredChild>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredUserIdentity>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredMembership>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredBreastFeedEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredBottleFeedEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredFoodEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredFoodPreset>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredSleepEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredNappyEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredBathEvent>()).map(\.syncStateRawValue))
-        rawValues.append(contentsOf: try modelContext.fetch(FetchDescriptor<StoredMedicationEvent>()).map(\.syncStateRawValue))
-
-        return rawValues.compactMap(SyncState.init(rawValue:))
-    }
-
-    private func allLastSyncedAt() throws -> [Date?] {
-        try modelContext.fetch(FetchDescriptor<StoredChild>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredUserIdentity>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredMembership>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredBreastFeedEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredBottleFeedEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredFoodEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredFoodPreset>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredSleepEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredNappyEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredBathEvent>()).map(\.lastSyncedAt) +
-            modelContext.fetch(FetchDescriptor<StoredMedicationEvent>()).map(\.lastSyncedAt)
-    }
-
-    private func allLastErrorCodes() throws -> [String?] {
-        try modelContext.fetch(FetchDescriptor<StoredChild>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredUserIdentity>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredMembership>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredBreastFeedEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredBottleFeedEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredFoodEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredFoodPreset>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredSleepEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredNappyEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredBathEvent>()).map(\.lastSyncErrorCode) +
-            modelContext.fetch(FetchDescriptor<StoredMedicationEvent>()).map(\.lastSyncErrorCode)
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredChild
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredUserIdentity
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredMembership
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredBreastFeedEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredBottleFeedEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(state: SyncState, lastSyncedAt: Date?, lastSyncErrorCode: String?, to model: StoredFoodEvent) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(state: SyncState, lastSyncedAt: Date?, lastSyncErrorCode: String?, to model: StoredFoodPreset) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredSleepEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredNappyEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredBathEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func apply(
-        state: SyncState,
-        lastSyncedAt: Date?,
-        lastSyncErrorCode: String?,
-        to model: StoredMedicationEvent
-    ) {
-        model.syncStateRawValue = state.rawValue
-        model.lastSyncedAt = lastSyncedAt
-        model.lastSyncErrorCode = lastSyncErrorCode
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges {
-            try modelContext.save()
-        }
     }
 }

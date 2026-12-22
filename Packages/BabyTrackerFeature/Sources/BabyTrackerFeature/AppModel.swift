@@ -31,6 +31,7 @@ public final class AppModel {
     public private(set) var nestImportState: NestImportState = .idle
     public private(set) var dataExportState: DataExportState = .idle
     public private(set) var syncBannerState: SyncBannerState?
+    public let historyDownload = HistoryDownloadPresenter()
 
     // MARK: - Flat profile data (replaces ChildProfileScreenState)
 
@@ -91,10 +92,13 @@ public final class AppModel {
     private var storedReminderNotificationsEnabled: Bool
     private var hasReminderNotificationPermission: Bool
     private var timelineChildID: UUID?
+    private var eventHistory: LoadedEventHistory?
     private var pendingUndoDeletedEvent: BabyEvent?
     private var undoDeleteTask: Task<Void, Never>?
     private var syncIndicatorDismissTask: Task<Void, Never>?
     private var transientMessageDismissTask: Task<Void, Never>?
+    private let saveStallMonitor = MainThreadStallMonitor()
+    private let syncStallMonitor = MainThreadStallMonitor()
 
     public init(
         childRepository: any ChildRepository,
@@ -137,6 +141,9 @@ public final class AppModel {
         self.isReminderNotificationsEnabled = storedReminderNotificationsEnabled
         let storedEnabledEventKinds = eventVisibilityPreferenceStore.enabledEventKinds
         self.enabledEventKinds = storedEnabledEventKinds.isEmpty ? Set(BabyEventKind.allCases) : storedEnabledEventKinds
+        syncEngine.onHistoryDownloadProgress = { [historyDownload] progress in
+            historyDownload.update(progress)
+        }
     }
 
     public func load(performLaunchSync: Bool = true) {
@@ -149,6 +156,10 @@ public final class AppModel {
 
         guard performLaunchSync else {
             return
+        }
+
+        if let progress = unfinishedHistoryDownload() {
+            historyDownload.show(progress)
         }
 
         Task { @MainActor in
@@ -188,6 +199,8 @@ public final class AppModel {
     }
 
     public func requestSleepSheetPresentation() {
+        // The sheet belongs to the main screens, which the download screen replaces.
+        historyDownload.skip()
         sleepSheetRequestToken &+= 1
     }
 
@@ -305,8 +318,56 @@ public final class AppModel {
         await runSyncRefresh { await self.syncEngine.refreshForeground() }
     }
 
+    public func retryHistoryDownload() {
+        Task { @MainActor in
+            await refreshSyncStatus()
+        }
+    }
+
+    public func skipHistoryDownloadScreen() {
+        historyDownload.skip()
+    }
+
+    /// Downloads every child's history again, as an update that adds a record
+    /// type does. Offered in Debug Options for testing.
+    public func downloadHistoryAgain() {
+        do {
+            try syncEngine.requireHistoryDownload()
+        } catch {
+            setErrorMessage(resolveErrorMessage(for: error))
+            return
+        }
+
+        guard let progress = unfinishedHistoryDownload() else {
+            showTransientMessage("There's no synced history to download.")
+            return
+        }
+
+        historyDownload.show(progress)
+        resetNavigationStack()
+        retryHistoryDownload()
+    }
+
+    private func unfinishedHistoryDownload() -> HistoryDownloadProgress? {
+        do {
+            return try syncEngine.loadHistoryDownloadProgress()
+        } catch {
+            AppLogger.shared.log(.error, category: "CloudKitSync", "Couldn't read history download progress: \(error)")
+            return nil
+        }
+    }
+
+    private func finishHistoryDownloadSync(with summary: SyncStatusSummary) {
+        // Most syncs have no download screen to update, so skip the lookup.
+        let isScreenShowing = historyDownload.state != nil
+        historyDownload.syncFinished(
+            unfinishedProgress: isScreenShowing ? unfinishedHistoryDownload() : nil,
+            isAccountUnavailable: summary.isAccountUnavailable
+        )
+    }
+
     public func forceFullSyncRefresh() async {
-        await runSyncRefresh { await self.syncEngine.forceFullRefresh() }
+        await runSyncRefresh(reloadingEvents: true) { await self.syncEngine.forceFullRefresh() }
     }
 
     public func refreshAfterRemoteNotification() async -> SyncStatusSummary {
@@ -340,6 +401,7 @@ public final class AppModel {
     }
 
     private func syncAndReloadAfterRemoteNotification() async -> SyncStatusSummary {
+        historyDownload.syncStarted()
         let summary = await syncEngine.refreshAfterRemoteNotification()
         await scheduleRemoteSyncNotificationIfNeeded()
 
@@ -350,6 +412,7 @@ public final class AppModel {
         if summary.didApplyRemoteChanges {
             refresh(selecting: childSelectionStore.loadSelectedChildID())
         }
+        finishHistoryDownloadSync(with: summary)
 
         return summary
     }
@@ -632,7 +695,7 @@ public final class AppModel {
         }
 
         timelineSelectedDay = normalizedTimelineDay(for: previousDay)
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
     }
 
     public func showNextTimelineDay() {
@@ -645,22 +708,22 @@ public final class AppModel {
         }
 
         timelineSelectedDay = normalizedTimelineDay(for: nextDay)
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
     }
 
     public func jumpTimelineToToday() {
         timelineSelectedDay = normalizedTimelineDay(for: .now)
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
     }
 
     public func showTimelineDay(_ day: Date) {
         timelineSelectedDay = normalizedTimelineDay(for: day)
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
     }
 
     public func toggleTimelineDisplayMode() {
         timelineDisplayMode = timelineDisplayMode == .day ? .week : .day
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
         playHaptic(.selectionChanged)
     }
 
@@ -668,7 +731,7 @@ public final class AppModel {
 
     public func updateEventFilter(_ filter: EventFilter) {
         activeEventFilter = filter
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
         playHaptic(.selectionChanged)
     }
 
@@ -764,10 +827,10 @@ public final class AppModel {
         leftDurationSeconds: Int? = nil,
         rightDurationSeconds: Int? = nil
     ) -> Bool {
-        perform(onSuccess: handleSuccessfulEventLog) {
+        performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogBreastFeedUseCase(
+            let event = try LogBreastFeedUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -781,6 +844,7 @@ public final class AppModel {
                     rightDurationSeconds: rightDurationSeconds,
                     membership: currentMembership
                 ))
+            return event.id
         }
     }
 
@@ -790,10 +854,10 @@ public final class AppModel {
         usedShampoo: Bool,
         usedSoap: Bool
     ) -> Bool {
-        perform(onSuccess: handleSuccessfulEventLog) {
+        performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogBathUseCase(
+            let event = try LogBathUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -805,6 +869,7 @@ public final class AppModel {
                     usedSoap: usedSoap,
                     membership: currentMembership
                 ))
+            return event.id
         }
     }
 
@@ -820,10 +885,10 @@ public final class AppModel {
         guard let currentChild else { return false }
         let childID = currentChild.id
         let childName = currentChild.name
-        let succeeded = perform(onSuccess: handleSuccessfulEventLog) {
+        let succeeded = performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogMedicationUseCase(
+            let event = try LogMedicationUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -837,6 +902,7 @@ public final class AppModel {
                     customUnitLabel: customUnitLabel,
                     membership: currentMembership
                 ))
+            return event.id
         }
         if succeeded {
             Task { @MainActor in
@@ -874,11 +940,11 @@ public final class AppModel {
         customUnitLabel: String?,
         saveAsPreset: Bool
     ) -> Bool {
-        let didSaveEvent = perform(onSuccess: handleSuccessfulEventLog) {
+        let didSaveEvent = performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
-            _ = try LogFoodUseCase(
+            let event = try LogFoodUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             ).execute(.init(
@@ -891,6 +957,7 @@ public final class AppModel {
                 customUnitLabel: customUnitLabel,
                 membership: currentMembership
             ))
+            return event.id
         }
 
         guard didSaveEvent, saveAsPreset else { return didSaveEvent }
@@ -933,10 +1000,10 @@ public final class AppModel {
         occurredAt: Date,
         milkType: MilkType?
     ) -> Bool {
-        perform(onSuccess: handleSuccessfulEventLog) {
+        performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogBottleFeedUseCase(
+            let event = try LogBottleFeedUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -948,6 +1015,7 @@ public final class AppModel {
                     milkType: milkType,
                     membership: currentMembership
                 ))
+            return event.id
         }
     }
 
@@ -959,10 +1027,10 @@ public final class AppModel {
         pooVolume: NappyVolume? = nil,
         pooColor: PooColor? = nil
     ) -> Bool {
-        perform(onSuccess: handleSuccessfulEventLog) {
+        performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogNappyUseCase(
+            let event = try LogNappyUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -976,15 +1044,16 @@ public final class AppModel {
                     pooColor: pooColor,
                     membership: currentMembership
                 ))
+            return event.id
         }
     }
 
     @discardableResult
     public func startSleep(startedAt: Date) -> Bool {
-        let succeeded = perform(onSuccess: handleSuccessfulEventLog) {
+        let succeeded = performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try StartSleepUseCase(
+            let event = try StartSleepUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -994,6 +1063,7 @@ public final class AppModel {
                     startedAt: startedAt,
                     membership: currentMembership
                 ))
+            return event.id
         }
         if succeeded {
             scheduleSleepDriftNotificationIfNeeded()
@@ -1003,10 +1073,10 @@ public final class AppModel {
 
     @discardableResult
     public func logSleep(startedAt: Date, endedAt: Date) -> Bool {
-        perform(onSuccess: handleSuccessfulEventLog) {
+        performEventChange(onSuccess: handleSuccessfulEventLog) {
             guard let currentChild, let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            _ = try LogSleepUseCase(
+            let event = try LogSleepUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
@@ -1017,6 +1087,7 @@ public final class AppModel {
                     endedAt: endedAt,
                     membership: currentMembership
                 ))
+            return event.id
         }
     }
 
@@ -1026,7 +1097,7 @@ public final class AppModel {
         startedAt: Date,
         endedAt: Date
     ) -> Bool {
-        let succeeded = perform {
+        let succeeded = performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             _ = try EndSleepUseCase(
@@ -1040,6 +1111,7 @@ public final class AppModel {
                     endedAt: endedAt,
                     membership: currentMembership
                 ))
+            return id
         }
         if succeeded {
             cancelSleepDriftNotification()
@@ -1057,7 +1129,7 @@ public final class AppModel {
         leftDurationSeconds: Int? = nil,
         rightDurationSeconds: Int? = nil
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateBreastFeedUseCase(
@@ -1074,6 +1146,7 @@ public final class AppModel {
                     rightDurationSeconds: rightDurationSeconds,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
@@ -1084,7 +1157,7 @@ public final class AppModel {
         usedShampoo: Bool,
         usedSoap: Bool
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateBathUseCase(
@@ -1099,6 +1172,7 @@ public final class AppModel {
                     usedSoap: usedSoap,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
@@ -1111,7 +1185,7 @@ public final class AppModel {
         unit: MedicationUnit,
         customUnitLabel: String?
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateMedicationUseCase(
@@ -1128,6 +1202,7 @@ public final class AppModel {
                     customUnitLabel: customUnitLabel,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
@@ -1140,7 +1215,7 @@ public final class AppModel {
         unit: FoodUnit,
         customUnitLabel: String?
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
@@ -1157,6 +1232,7 @@ public final class AppModel {
                 customUnitLabel: customUnitLabel,
                 membership: currentMembership
             ))
+            return id
         }
     }
 
@@ -1167,7 +1243,7 @@ public final class AppModel {
         occurredAt: Date,
         milkType: MilkType?
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateBottleFeedUseCase(
@@ -1182,6 +1258,7 @@ public final class AppModel {
                     milkType: milkType,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
@@ -1194,7 +1271,7 @@ public final class AppModel {
         pooVolume: NappyVolume? = nil,
         pooColor: PooColor? = nil
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateNappyUseCase(
@@ -1211,12 +1288,15 @@ public final class AppModel {
                     pooColor: pooColor,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
     public func sleepStartSuggestions() -> [(label: String, date: Date)] {
         guard let currentChild else { return [] }
-        let timeline = (try? eventRepository.loadTimeline(for: currentChild.id, includingDeleted: false)) ?? []
+        let timeline = PerformanceLog.measure("Sleep start suggestions") {
+            (try? eventRepository.loadTimeline(for: currentChild.id, includingDeleted: false)) ?? []
+        }
 
         var suggestions: [(label: String, date: Date)] = []
         let timeFormatter = Date.FormatStyle(date: .omitted, time: .shortened)
@@ -1238,23 +1318,29 @@ public final class AppModel {
 
     public func smartBottleAmounts() -> [Int] {
         guard let currentChild else { return [] }
-        return (try? FetchSmartBottleAmountsUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id, referenceTime: Date()))) ?? []
+        return PerformanceLog.measure("Bottle amount suggestions") {
+            (try? FetchSmartBottleAmountsUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id, referenceTime: Date()))) ?? []
+        }
     }
 
     /// Medicine names previously logged for the current child, most-recent first.
     public func recentMedicineNames() -> [String] {
         guard let currentChild else { return [] }
-        return (try? FetchRecentMedicineNamesUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id))) ?? []
+        return PerformanceLog.measure("Recent medicine names") {
+            (try? FetchRecentMedicineNamesUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id))) ?? []
+        }
     }
 
     /// Every distinct food name previously logged for the current child, most-recent first.
     /// The food editor filters and caps these for its suggestion chips and lists them all in "View all foods".
     public func recentFoodNames() -> [String] {
         guard let currentChild else { return [] }
-        return (try? FetchRecentFoodNamesUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id, limit: nil))) ?? []
+        return PerformanceLog.measure("Recent food names") {
+            (try? FetchRecentFoodNamesUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id, limit: nil))) ?? []
+        }
     }
 
     @discardableResult
@@ -1264,7 +1350,7 @@ public final class AppModel {
         unit: FoodUnit,
         customUnitLabel: String?
     ) -> Bool {
-        perform {
+        perform(reloadingEvents: false) {
             guard let currentChild, let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
@@ -1288,7 +1374,7 @@ public final class AppModel {
         unit: FoodUnit,
         customUnitLabel: String?
     ) -> Bool {
-        perform {
+        perform(reloadingEvents: false) {
             guard let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
@@ -1306,7 +1392,7 @@ public final class AppModel {
 
     @discardableResult
     public func deleteFoodPreset(id: UUID) -> Bool {
-        perform {
+        perform(reloadingEvents: false) {
             guard let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
@@ -1320,7 +1406,7 @@ public final class AppModel {
 
     @discardableResult
     public func reorderFoodPresets(ids: [UUID]) -> Bool {
-        perform {
+        perform(reloadingEvents: false) {
             guard let currentMembership, let localUser else {
                 throw ChildProfileValidationError.insufficientPermissions
             }
@@ -1338,7 +1424,7 @@ public final class AppModel {
     }
 
     public func updateBottleQuickAmounts(_ amounts: [Int]?) {
-        perform {
+        perform(reloadingEvents: false) {
             guard let currentChild else { return }
             _ = try SaveBottleQuickAmountsUseCase(childRepository: childRepository)
                 .execute(.init(child: currentChild, amounts: amounts))
@@ -1351,7 +1437,7 @@ public final class AppModel {
         startedAt: Date,
         endedAt: Date
     ) -> Bool {
-        perform {
+        performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             try UpdateSleepUseCase(
@@ -1365,12 +1451,13 @@ public final class AppModel {
                     endedAt: endedAt,
                     membership: currentMembership
                 ))
+            return id
         }
     }
 
     @discardableResult
     public func resumeSleep(id: UUID, startedAt: Date) -> Bool {
-        let succeeded = perform {
+        let succeeded = performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             _ = try ResumeSleepUseCase(
@@ -1383,6 +1470,7 @@ public final class AppModel {
                     startedAt: startedAt,
                     membership: currentMembership
                 ))
+            return id
         }
         if succeeded {
             cancelSleepDriftNotification()
@@ -1394,7 +1482,7 @@ public final class AppModel {
     @discardableResult
     public func deleteEvent(id: UUID) -> Bool {
         guard let childID = currentChild?.id else { return false }
-        let succeeded = perform {
+        let succeeded = performEventChange {
             guard let currentMembership else { throw ChildProfileValidationError.insufficientPermissions }
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
             clearUndoDeleteState()
@@ -1421,43 +1509,86 @@ public final class AppModel {
                     }
                 }
             }
+            return id
         }
         return succeeded
     }
 
     public func undoLastDeletedEvent() {
-        perform {
+        performEventChange {
             guard let localUser else { throw ChildProfileValidationError.insufficientPermissions }
-            guard let pendingUndoDeletedEvent else { return }
-            _ = try RestoreDeletedEventUseCase(
+            guard let pendingUndoDeletedEvent else { return nil }
+            let event = try RestoreDeletedEventUseCase(
                 eventRepository: eventRepository,
                 hapticFeedbackProvider: hapticFeedbackProvider
             )
                 .execute(.init(event: pendingUndoDeletedEvent, restoredBy: localUser.id))
             clearUndoDeleteState()
+            return event.id
         }
     }
 
+    /// - Parameter reloadingEvents: Pass `false` when the operation can't affect
+    ///   any events.
     @discardableResult
-    private func perform(
-        failureHaptic: HapticEvent = .actionFailed,
-        onSuccess: (() -> Void)? = nil,
-        _ operation: () throws -> Void
-    ) -> Bool {
+    private func perform(reloadingEvents: Bool = true, _ operation: () throws -> Void) -> Bool {
         do {
             try operation()
-            onSuccess?()
-            refresh(selecting: childSelectionStore.loadSelectedChildID())
-            Task { @MainActor in
-                await runSyncRefresh { await self.syncEngine.refreshAfterLocalWrite() }
-            }
+            refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: reloadingEvents)
+            syncAfterLocalWrite()
             return true
         } catch {
-            AppLogger.shared.log(.error, category: "AppModel", "perform failed: \(error)")
-            setErrorMessage(resolveErrorMessage(for: error), haptic: failureHaptic)
-            refresh(selecting: childSelectionStore.loadSelectedChildID())
+            handleFailedOperation(error)
             return false
         }
+    }
+
+    /// Runs an operation that changes at most one event, and returns its ID.
+    /// Only that event is read back, rather than the whole history.
+    @discardableResult
+    private func performEventChange(
+        onSuccess: (() -> Void)? = nil,
+        _ operation: () throws -> UUID?
+    ) -> Bool {
+        saveStallMonitor.start("a save")
+        defer { saveStallMonitor.finish(after: .seconds(1)) }
+
+        do {
+            try PerformanceLog.measure("Save event") {
+                if let eventID = try operation() {
+                    updateEventHistory(withEventID: eventID)
+                }
+            }
+            onSuccess?()
+            refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
+            syncAfterLocalWrite()
+            return true
+        } catch {
+            handleFailedOperation(error)
+            return false
+        }
+    }
+
+    private func syncAfterLocalWrite() {
+        Task { @MainActor in
+            await runSyncRefresh { await self.syncEngine.refreshAfterLocalWrite() }
+        }
+    }
+
+    private func handleFailedOperation(_ error: Error) {
+        AppLogger.shared.log(.error, category: "AppModel", "perform failed: \(error)")
+        setErrorMessage(resolveErrorMessage(for: error), haptic: .actionFailed)
+        refresh(selecting: childSelectionStore.loadSelectedChildID())
+    }
+
+    private func updateEventHistory(withEventID id: UUID) {
+        guard let event = try? eventRepository.loadEvent(id: id) else {
+            // Dropping the history makes the next refresh reload it.
+            eventHistory = nil
+            return
+        }
+
+        eventHistory?.apply(event)
     }
 
     private func handleSuccessfulEventLog() {
@@ -1569,7 +1700,12 @@ public final class AppModel {
         await scheduleInactivityDriftNotificationIfNeededAsync()
     }
 
-    private func refresh(selecting selectedChildID: UUID?) {
+    /// - Parameter reloadingEvents: Pass `false` when only `eventHistory` or the
+    ///   way it is shown has changed. Synced changes are picked up either way.
+    private func refresh(selecting selectedChildID: UUID?, reloadingEvents: Bool = true) {
+        var timer = StepTimer()
+        defer { PerformanceLog.record("Refresh screens: \(timer.summary), \(events.count) events") }
+
         do {
             localUser = try userIdentityRepository.loadLocalUser()
 
@@ -1619,16 +1755,23 @@ public final class AppModel {
             childSelectionStore.saveSelectedChildID(currentSummary.child.id)
             synchronizeTimelineSelection(for: currentSummary.child.id)
 
-            let visibleEvents = try loadVisibleEvents(for: currentSummary.child.id)
+            let visibleEvents = try timer.measure("history") {
+                try loadVisibleEvents(
+                    for: currentSummary.child.id,
+                    reloading: reloadingEvents
+                )
+            }
             let loadedFoodPresets = try foodPresetRepository.loadPresets(
                 for: currentSummary.child.id,
                 includingDeleted: false
             )
-            let builtTimelinePages = loadTimelinePages(
-                child: currentSummary.child,
-                from: visibleEvents,
-                days: timelineVisibleDays(for: timelineSelectedDay)
-            )
+            let builtTimelinePages = timer.measure("day pages") {
+                loadTimelinePages(
+                    child: currentSummary.child,
+                    from: visibleEvents,
+                    days: timelineVisibleDays(for: timelineSelectedDay)
+                )
+            }
             let currentActiveSleep = try eventRepository.loadActiveSleepEvent(for: currentSummary.child.id)
             let childMemberships = try membershipRepository.loadMemberships(for: currentSummary.child.id)
             let userIDs = childMemberships.map(\.userID)
@@ -1641,7 +1784,9 @@ public final class AppModel {
             }
 
             let status = CloudKitStatusViewState(summary: syncEngine.statusSummary)
-            let pendingCounts = (try? syncEngine.loadPendingChangeCounts()) ?? [:]
+            let pendingCounts = timer.measure("pending changes") {
+                (try? syncEngine.loadPendingChangeCounts()) ?? [:]
+            }
             let builtPendingChanges: [PendingChangeSummaryItem] = [
                 (.bathEvent,        "drop.fill",                   "Baths"),
                 (.breastFeedEvent, "figure.seated.side.air.upper", "Breast feeds"),
@@ -1663,10 +1808,14 @@ public final class AppModel {
                     statusLabel: invite.acceptanceStatus == .pending ? "Pending invitation" : "Invited"
                 )
             }
-            let stripDataset = buildTimelineStripDatasetUseCase.execute(
-                events: visibleEvents,
-                calendar: calendar
-            )
+            let builtStripColumns = timer.measure("week strip") {
+                buildTimelineStripColumns(
+                    from: buildTimelineStripDatasetUseCase.execute(
+                        events: visibleEvents,
+                        calendar: calendar
+                    )
+                )
+            }
 
             // Set flat observable properties — triggers ViewModel recomputation
             events = visibleEvents
@@ -1675,7 +1824,7 @@ public final class AppModel {
             currentMembership = resolvedMembership
             activeSleep = currentActiveSleep
             timelinePages = builtTimelinePages
-            timelineStripColumns = buildTimelineStripColumns(from: stripDataset)
+            timelineStripColumns = builtStripColumns
             cloudKitStatus = status
             memberships = childMemberships
             membershipUsers = users
@@ -1716,6 +1865,7 @@ public final class AppModel {
     }
 
     private func clearProfileData() {
+        eventHistory = nil
         events = []
         foodPresets = []
         currentChild = nil
@@ -1763,9 +1913,27 @@ public final class AppModel {
         }
     }
 
-    private func loadVisibleEvents(for childID: UUID) throws -> [BabyEvent] {
-        let events = try eventRepository.loadTimeline(for: childID, includingDeleted: false)
-        return events.filter { enabledEventKinds.contains($0.kind) }
+    private func loadVisibleEvents(for childID: UUID, reloading: Bool) throws -> [BabyEvent] {
+        try loadEventHistory(for: childID, reloading: reloading)
+            .events
+            .filter { enabledEventKinds.contains($0.kind) }
+    }
+
+    private func loadEventHistory(for childID: UUID, reloading: Bool) throws -> LoadedEventHistory {
+        if !reloading,
+           let eventHistory,
+           eventHistory.childID == childID,
+           eventHistory.remoteChangeCount == syncEngine.remoteEventChangeCount {
+            return eventHistory
+        }
+
+        let history = LoadedEventHistory(
+            childID: childID,
+            remoteChangeCount: syncEngine.remoteEventChangeCount,
+            events: try eventRepository.loadTimeline(for: childID, includingDeleted: false)
+        )
+        eventHistory = history
+        return history
     }
 
     private func loadTimelinePages(
@@ -2123,6 +2291,8 @@ public final class AppModel {
         syncIndicatorDismissTask = nil
         transientMessageDismissTask?.cancel()
         transientMessageDismissTask = nil
+        saveStallMonitor.stop()
+        syncStallMonitor.stop()
     }
 
     private func startUndoDeleteExpiryTask() {
@@ -2540,11 +2710,17 @@ public final class AppModel {
     }
 
     private func runSyncRefresh(
+        reloadingEvents: Bool = false,
         _ operation: @escaping @MainActor () async -> SyncStatusSummary
     ) async {
+        syncStallMonitor.start("a sync")
+        defer { syncStallMonitor.finish(after: .milliseconds(500)) }
+
         setSyncIndicator(.syncing)
+        historyDownload.syncStarted()
         let summary = await operation()
-        refresh(selecting: childSelectionStore.loadSelectedChildID())
+        refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: reloadingEvents)
+        finishHistoryDownloadSync(with: summary)
         await rescheduleAllDriftNotificationsAsync()
         updateSyncIndicator(using: summary)
     }

@@ -61,7 +61,9 @@ public final class SummaryViewModel {
         if let cached = cachedTodaySummary, cached.day == day, cached.events == currentEvents {
             return cached.value
         }
-        let value = TodaySummaryCalculator.makeData(from: currentEvents, day: day)
+        let value = PerformanceLog.measure("Summary today") {
+            TodaySummaryCalculator.makeData(from: currentEvents, day: day)
+        }
         cachedTodaySummary = (currentEvents, day, value)
         return value
     }
@@ -71,7 +73,9 @@ public final class SummaryViewModel {
         if let cached = cachedTrendsSummary, cached.range == range, cached.events == currentEvents {
             return cached.value
         }
-        let value = TrendsSummaryCalculator.makeData(from: currentEvents, range: range)
+        let value = PerformanceLog.measure("Summary trends") {
+            TrendsSummaryCalculator.makeData(from: currentEvents, range: range)
+        }
         cachedTrendsSummary = (currentEvents, range, value)
         return value
     }
@@ -81,7 +85,9 @@ public final class SummaryViewModel {
         if let cached = cachedAdvancedSummary, cached.selection == selection, cached.events == currentEvents {
             return cached.value
         }
-        let value = AdvancedSummaryMetricsCalculator.makeViewState(from: currentEvents, selection: selection)
+        let value = PerformanceLog.measure("Summary details") {
+            AdvancedSummaryMetricsCalculator.makeViewState(from: currentEvents, selection: selection)
+        }
         cachedAdvancedSummary = (currentEvents, selection, value)
         return value
     }

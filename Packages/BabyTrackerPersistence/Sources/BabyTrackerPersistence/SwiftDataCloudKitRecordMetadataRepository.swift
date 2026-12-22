@@ -33,6 +33,10 @@ public final class SwiftDataCloudKitRecordMetadataRepository: CloudKitRecordMeta
             for: recordID,
             databaseScope: databaseScope
         )
+        guard existingMetadata?.systemFieldsData != systemFieldsData else {
+            return
+        }
+
         let metadata = existingMetadata ?? StoredCloudKitRecordMetadata(
             storageKey: storageKey,
             recordName: recordID.recordName,
@@ -52,7 +56,7 @@ public final class SwiftDataCloudKitRecordMetadataRepository: CloudKitRecordMeta
             modelContext.insert(metadata)
         }
 
-        try modelContext.save()
+        try store.saveChanges()
     }
 
     public func deleteSystemFields(
@@ -67,7 +71,22 @@ public final class SwiftDataCloudKitRecordMetadataRepository: CloudKitRecordMeta
         }
 
         modelContext.delete(metadata)
-        try modelContext.save()
+        try store.saveChanges()
+    }
+
+    public func countRecords(
+        in zoneID: CKRecordZone.ID,
+        databaseScope: CKDatabase.Scope
+    ) throws -> Int {
+        let zoneName = zoneID.zoneName
+        let ownerName = zoneID.ownerName
+        let databaseScopeRawValue = Self.databaseScopeRawValue(databaseScope)
+        let predicate = #Predicate<StoredCloudKitRecordMetadata> {
+            $0.zoneName == zoneName
+                && $0.ownerName == ownerName
+                && $0.databaseScopeRawValue == databaseScopeRawValue
+        }
+        return try modelContext.fetchCount(FetchDescriptor(predicate: predicate))
     }
 
     private var modelContext: ModelContext {
@@ -82,8 +101,8 @@ public final class SwiftDataCloudKitRecordMetadataRepository: CloudKitRecordMeta
             for: recordID,
             databaseScope: databaseScope
         )
-        return try modelContext.fetch(FetchDescriptor<StoredCloudKitRecordMetadata>())
-            .first(where: { $0.storageKey == storageKey })
+        let predicate = #Predicate<StoredCloudKitRecordMetadata> { $0.storageKey == storageKey }
+        return try modelContext.fetch(FetchDescriptor(predicate: predicate)).first
     }
 
     private static func storageKey(

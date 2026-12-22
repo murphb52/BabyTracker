@@ -21,6 +21,10 @@ final class InMemorySyncStateRepository: SyncStateRepository {
             .map(\.reference)
     }
 
+    func isPendingSync(_ record: SyncRecordReference) throws -> Bool {
+        store.syncStates[record.recordID]?.state == .pendingSync
+    }
+
     func updateSyncState(
         for record: SyncRecordReference,
         state: SyncState,
@@ -77,6 +81,10 @@ final class InMemorySyncStateRepository: SyncStateRepository {
             lastSyncAt: lastSyncAt,
             lastErrorDescription: lastErrorDescription
         )
+    }
+
+    func performBatch(_ work: () throws -> Void) throws {
+        try work()
     }
 
     private func anchorKey(scope: CKDatabase.Scope, zoneID: CKRecordZone.ID?) -> String {

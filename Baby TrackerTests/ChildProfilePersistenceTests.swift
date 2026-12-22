@@ -176,6 +176,27 @@ struct ChildProfilePersistenceTests {
     }
 
     @Test
+    func linkingAnAlreadyLinkedUserLeavesNothingToUpload() throws {
+        let harness = try RepositoryHarness()
+        defer { harness.cleanUp() }
+
+        let user = try UserIdentity(displayName: "Alex Parent")
+        try harness.userIdentityRepository.saveLocalUser(user)
+        _ = try harness.userIdentityRepository.linkLocalUser(toCloudKitUserRecordName: "alex.record")
+        try harness.syncStateRepository.updateSyncState(
+            for: SyncRecordReference(recordType: .user, recordID: user.id),
+            state: .upToDate,
+            lastSyncedAt: .now,
+            lastSyncErrorCode: nil
+        )
+
+        let linkedUser = try harness.userIdentityRepository.linkLocalUser(toCloudKitUserRecordName: "alex.record")
+
+        #expect(linkedUser?.cloudKitUserRecordName == "alex.record")
+        #expect(try harness.syncStateRepository.loadPendingRecords().isEmpty)
+    }
+
+    @Test
     func removesLegacyPlaceholderCaregiversWithoutCloudKitLinkage() throws {
         let harness = try RepositoryHarness()
         defer { harness.cleanUp() }
@@ -243,6 +264,7 @@ extension ChildProfilePersistenceTests {
         let childRepository: SwiftDataChildRepository
         let userIdentityRepository: SwiftDataUserIdentityRepository
         let membershipRepository: SwiftDataMembershipRepository
+        let syncStateRepository: SwiftDataSyncStateRepository
         let childSelectionStore: UserDefaultsChildSelectionStore
 
         init() throws {
@@ -254,6 +276,7 @@ extension ChildProfilePersistenceTests {
             self.childRepository = SwiftDataChildRepository(store: store)
             self.userIdentityRepository = SwiftDataUserIdentityRepository(store: store, userDefaults: userDefaults)
             self.membershipRepository = SwiftDataMembershipRepository(store: store)
+            self.syncStateRepository = SwiftDataSyncStateRepository(store: store)
             self.childSelectionStore = UserDefaultsChildSelectionStore(userDefaults: userDefaults)
         }
 

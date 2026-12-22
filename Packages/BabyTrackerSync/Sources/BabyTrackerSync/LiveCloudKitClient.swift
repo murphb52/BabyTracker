@@ -52,6 +52,7 @@ public struct LiveCloudKitClient: CloudKitClient {
         var currentCursor: CKQueryOperation.Cursor?
 
         repeat {
+            try Task.checkCancellation()
             if let cursor = currentCursor {
                 let page = try await database(for: databaseScope).records(
                     continuingMatchFrom: cursor
@@ -124,39 +125,33 @@ public struct LiveCloudKitClient: CloudKitClient {
         databaseScope: CKDatabase.Scope,
         since tokenData: Data?
     ) async throws -> CloudKitRecordZoneChangeSet {
+        let changes = try await database(for: databaseScope).recordZoneChanges(
+            inZoneWith: zoneID,
+            since: try token(from: tokenData)
+        )
+
         var modifiedRecords: [CKRecord] = []
-        var deletions: [CloudKitRecordZoneDeletion] = []
-        var currentToken = try token(from: tokenData)
-        var latestTokenData = tokenData
-
-        while true {
-            let changes = try await database(for: databaseScope).recordZoneChanges(
-                inZoneWith: zoneID,
-                since: currentToken
-            )
-
-            modifiedRecords.append(contentsOf: changes.modificationResultsByID.compactMap { _, result in
-                try? result.get().record
-            })
-            deletions.append(contentsOf: changes.deletions.map { deletion in
-                CloudKitRecordZoneDeletion(
-                    recordID: deletion.recordID,
-                    recordType: deletion.recordType
-                )
-            })
-            latestTokenData = try archive(token: changes.changeToken)
-
-            guard changes.moreComing else {
-                break
+        var failedRecordIDs: [CKRecord.ID] = []
+        for (recordID, result) in changes.modificationResultsByID {
+            switch result {
+            case let .success(modification):
+                modifiedRecords.append(modification.record)
+            case .failure:
+                failedRecordIDs.append(recordID)
             }
-
-            currentToken = changes.changeToken
         }
 
         return CloudKitRecordZoneChangeSet(
             modifiedRecords: modifiedRecords,
-            deletions: deletions,
-            tokenData: latestTokenData
+            failedRecordIDs: failedRecordIDs,
+            deletions: changes.deletions.map { deletion in
+                CloudKitRecordZoneDeletion(
+                    recordID: deletion.recordID,
+                    recordType: deletion.recordType
+                )
+            },
+            tokenData: try archive(token: changes.changeToken),
+            moreComing: changes.moreComing
         )
     }
 

@@ -78,7 +78,8 @@ public struct UnavailableCloudKitClient: CloudKitClient {
         CloudKitRecordZoneChangeSet(
             modifiedRecords: [],
             deletions: [],
-            tokenData: nil
+            tokenData: nil,
+            moreComing: false
         )
     }
 

@@ -38,3 +38,21 @@ final class StoredMembership {
         self.lastSyncErrorCode = lastSyncErrorCode
     }
 }
+
+extension StoredMembership: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .membership, recordID: id, childID: childID)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredMembership> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredMembership> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredMembership> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
+    }
+}

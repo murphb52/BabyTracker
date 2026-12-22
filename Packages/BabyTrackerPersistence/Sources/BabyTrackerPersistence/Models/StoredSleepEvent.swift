@@ -3,7 +3,7 @@ import SwiftData
 
 @Model
 final class StoredSleepEvent {
-    #Index<StoredSleepEvent>([\.childID], [\.childID, \.startedAt], [\.childID, \.occurredAt])
+    #Index<StoredSleepEvent>([\.childID], [\.childID, \.startedAt], [\.childID, \.occurredAt], [\.id], [\.lastSyncedAt])
 
     var id: UUID = UUID()
     var childID: UUID = UUID()
@@ -53,5 +53,23 @@ final class StoredSleepEvent {
         self.syncStateRawValue = syncStateRawValue
         self.lastSyncedAt = lastSyncedAt
         self.lastSyncErrorCode = lastSyncErrorCode
+    }
+}
+
+extension StoredSleepEvent: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .sleepEvent, recordID: id, childID: childID)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredSleepEvent> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredSleepEvent> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredSleepEvent> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
     }
 }
