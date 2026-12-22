@@ -10,15 +10,19 @@ final class MainThreadStallMonitor {
     private static let checkInterval: Duration = .milliseconds(20)
     /// Shorter stalls are hard to notice, so they are left out of the log.
     private static let shortestLoggedStall: Duration = .milliseconds(100)
-    /// The app was most likely suspended rather than busy.
-    private static let longestPlausibleStall: Duration = .seconds(10)
 
     private let clock = ContinuousClock()
+    /// Past this, the app was most likely suspended rather than busy.
+    private let longestPlausibleStall: Duration
     private let report: @MainActor (String) -> Void
     private var task: Task<Void, Never>?
     private var end: ContinuousClock.Instant?
 
-    init(report: @escaping @MainActor (String) -> Void = { PerformanceLog.record($0) }) {
+    init(
+        longestPlausibleStall: Duration = .seconds(10),
+        report: @escaping @MainActor (String) -> Void = { PerformanceLog.record($0) }
+    ) {
+        self.longestPlausibleStall = longestPlausibleStall
         self.report = report
     }
 
@@ -51,7 +55,7 @@ final class MainThreadStallMonitor {
         while !Task.isCancelled {
             let now = clock.now
             let stall = now - expectedWake
-            if stall < Self.longestPlausibleStall {
+            if stall < longestPlausibleStall {
                 longestStall = max(longestStall, stall)
             }
 
