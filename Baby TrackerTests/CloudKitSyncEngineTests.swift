@@ -529,6 +529,7 @@ struct CloudKitSyncEngineTests {
         let summary = await harness.syncEngine.refreshAfterRemoteNotification()
 
         #expect(summary.didApplyRemoteChanges == false)
+        #expect(harness.syncEngine.remoteEventChangeCount == 0)
     }
 
     @Test
@@ -550,6 +551,74 @@ struct CloudKitSyncEngineTests {
         let summary = await harness.syncEngine.refreshAfterRemoteNotification()
 
         #expect(summary.didApplyRemoteChanges)
+        #expect(harness.syncEngine.remoteEventChangeCount == 1)
+    }
+
+    @Test
+    func pullingBackThisDevicesOwnUploadIsNotARemoteEventChange() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        try harness.membershipRepository.saveMembership(
+            .owner(childID: child.id, userID: localUser.id, createdAt: child.createdAt)
+        )
+        _ = await harness.syncEngine.refreshForeground()
+
+        let event = try BottleFeedEvent(
+            metadata: EventMetadata(childID: child.id, occurredAt: .now, createdBy: localUser.id),
+            amountMilliliters: 120
+        )
+        try harness.eventRepository.saveEvent(.bottleFeed(event))
+
+        let uploadSummary = await harness.syncEngine.refreshAfterLocalWrite()
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(uploadSummary.didApplyRemoteChanges)
+        #expect(harness.syncEngine.remoteEventChangeCount == 0)
+    }
+
+    @Test
+    func aRemoteDateRoundedInStorageIsNotARemoteEventChange() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        let zoneID = try await harness.seedRemoteBottleFeed(
+            child: child,
+            authoredBy: localUser.id,
+            occurredAt: Date(timeIntervalSince1970: 9_000)
+        )
+        _ = await harness.syncEngine.refreshForeground()
+        let changeCount = harness.syncEngine.remoteEventChangeCount
+        let stored = try #require(try harness.eventRepository.loadTimeline(for: child.id, includingDeleted: false).first)
+
+        func upload(_ amount: Int, updatedAfter interval: TimeInterval) async throws {
+            var metadata = stored.metadata
+            metadata.markUpdated(at: metadata.updatedAt.addingTimeInterval(interval), by: localUser.id)
+            let event = try BottleFeedEvent(metadata: metadata, amountMilliliters: amount)
+            _ = try await harness.client.modifyRecords(
+                saving: [CloudKitRecordMapper.eventRecord(from: .bottleFeed(event), zoneID: zoneID)],
+                deleting: [],
+                databaseScope: .private,
+                savePolicy: .changedKeys,
+                atomically: true
+            )
+        }
+
+        try await upload(120, updatedAfter: 0.0005)
+        _ = await harness.syncEngine.refreshForeground()
+        #expect(harness.syncEngine.remoteEventChangeCount == changeCount)
+
+        try await upload(150, updatedAfter: 60)
+        _ = await harness.syncEngine.refreshForeground()
+        #expect(harness.syncEngine.remoteEventChangeCount == changeCount + 1)
     }
 
     @Test

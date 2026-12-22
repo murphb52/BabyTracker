@@ -37,6 +37,7 @@ public final class CloudKitSyncEngine {
     /// deletions locally. Surfaced on `SyncStatusSummary` so background
     /// wake-ups can report an accurate fetch result to iOS.
     private var didApplyRemoteChangesDuringRefresh = false
+    public private(set) var remoteEventChangeCount = 0
     /// The refresh pass currently in flight, if any. New passes queue behind it.
     private var activeRefreshTask: Task<SyncStatusSummary, Never>?
     /// The longest a single CloudKit request may run before the refresh pass
@@ -557,6 +558,7 @@ public final class CloudKitSyncEngine {
                 try childRepository.purgeChildData(id: childID)
                 pendingInvitesByChildID[childID] = []
                 didApplyRemoteChangesDuringRefresh = true
+                remoteEventChangeCount += 1
             }
 
             for zoneID in changes.modifiedZoneIDs {
@@ -1125,7 +1127,8 @@ public final class CloudKitSyncEngine {
              CloudKitConfiguration.bathRecordType,
              CloudKitConfiguration.medicationRecordType:
             let event = try CloudKitRecordMapper.event(from: record)
-            if let localEvent = try eventRepository.loadEvent(id: event.id),
+            let localEvent = try eventRepository.loadEvent(id: event.id)
+            if let localEvent,
                LastWriteWinsResolver.prefersLocal(localEvent.metadata, over: event.metadata) {
                 // If our local copy is newer, keep it. This avoids stale CloudKit pulls
                 // overwriting edits that haven't been pushed yet.
@@ -1133,6 +1136,10 @@ public final class CloudKitSyncEngine {
             }
 
             try eventRepository.saveEvent(event)
+            // A pull also returns the records this device has just uploaded.
+            if localEvent.map({ isSameVersion($0.metadata, event.metadata) }) != true {
+                remoteEventChangeCount += 1
+            }
             try syncStateRepository.updateSyncState(
                 for: SyncRecordReference(
                     recordType: recordType(for: event),
@@ -1160,6 +1167,15 @@ public final class CloudKitSyncEngine {
         default:
             return
         }
+    }
+
+    /// Every edit moves `updatedAt`, so it identifies a version of an event.
+    /// The tolerance allows for dates being rounded to the millisecond when
+    /// they are stored.
+    private func isSameVersion(_ left: EventMetadata, _ right: EventMetadata) -> Bool {
+        left.updatedBy == right.updatedBy
+            && left.isDeleted == right.isDeleted
+            && abs(left.updatedAt.timeIntervalSince(right.updatedAt)) < 0.002
     }
 
     private func trackRemoteCaregiverChange(for event: BabyEvent) throws {
@@ -1205,6 +1221,7 @@ public final class CloudKitSyncEngine {
         if deletion.recordType == CloudKitConfiguration.childRecordType {
             let childID = childID(fromRecordName: deletion.recordID.recordName)
             try childRepository.purgeChildData(id: childID)
+            remoteEventChangeCount += 1
         }
 
         _ = context

@@ -7,6 +7,8 @@ import Foundation
 @MainActor
 final class InMemoryEventRepository: EventRepository {
     private let store: InMemoryStore
+    /// How many times the whole history was loaded.
+    private(set) var loadTimelineCount = 0
 
     init(store: InMemoryStore) {
         self.store = store
@@ -29,7 +31,8 @@ final class InMemoryEventRepository: EventRepository {
     }
 
     func loadTimeline(for childID: UUID, includingDeleted: Bool) throws -> [BabyEvent] {
-        store.events.values
+        loadTimelineCount += 1
+        return store.events.values
             .filter { $0.metadata.childID == childID && (includingDeleted || !$0.metadata.isDeleted) }
             .sorted { $0.metadata.occurredAt > $1.metadata.occurredAt }
     }

@@ -6,6 +6,10 @@ import Foundation
 public protocol CloudKitSyncControlling: AnyObject {
     var statusSummary: SyncStatusSummary { get }
 
+    /// Goes up when any sync changes the events stored on this device.
+    /// Events loaded earlier are out of date once this has moved.
+    var remoteEventChangeCount: Int { get }
+
     func prepareForLaunch() async -> SyncStatusSummary
     func refreshAfterLocalWrite() async -> SyncStatusSummary
     func refreshForeground() async -> SyncStatusSummary
