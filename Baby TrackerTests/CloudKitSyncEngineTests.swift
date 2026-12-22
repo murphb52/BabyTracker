@@ -709,6 +709,44 @@ struct CloudKitSyncEngineTests {
         #expect(await harness.client.zoneChangeRequests.map(\.tokenWasNil) == [true, false, false])
     }
 
+    // MARK: - Nothing to upload
+
+    @Test
+    func aRefreshWithNoLocalChangesUploadsNothing() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        // With change tokens, the second refresh has nothing to pull. A pull of
+        // this device's own profile would hide an unnecessary pending mark.
+        await harness.client.pageZoneChanges(pageSize: 100)
+        _ = try await harness.seedSyncedFamily()
+
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(await harness.client.savedRecordBatches.isEmpty)
+    }
+
+    @Test
+    func aNewChildsZoneReceivesTheLocalUsersProfile() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+
+        // The profile is already synced to the first child's zone, so nothing
+        // else marks it as pending for the second one.
+        let secondChild = try Child(name: "Robin", createdBy: family.owner.id)
+        try harness.childRepository.saveChild(secondChild)
+        try harness.membershipRepository.saveMembership(
+            .owner(childID: secondChild.id, userID: family.owner.id, createdAt: secondChild.createdAt)
+        )
+        _ = await harness.syncEngine.refreshAfterLocalWrite()
+
+        let userRecordID = CloudKitRecordNames.userRecordID(
+            userID: family.owner.id,
+            zoneID: CloudKitRecordNames.zoneID(for: secondChild.id)
+        )
+        #expect(await harness.client.record(withID: userRecordID) != nil)
+    }
+
     // MARK: - Changes that must not be lost
 
     @Test

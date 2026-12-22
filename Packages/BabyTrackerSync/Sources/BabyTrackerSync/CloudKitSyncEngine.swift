@@ -731,8 +731,11 @@ public final class CloudKitSyncEngine {
         context: CloudKitChildContext,
         pendingRecords: [SyncRecordReference]
     ) async throws {
-        let childPendingRecords = pendingRecords.filter { record in
+        var childPendingRecords = pendingRecords.filter { record in
             record.childID == childID || (record.recordType == .user && userRecordApplies(record, to: childID))
+        }
+        if let profile = try localProfileReference(forPending: childPendingRecords, childID: childID) {
+            childPendingRecords.append(profile)
         }
 
         guard !childPendingRecords.isEmpty else {
@@ -775,6 +778,29 @@ public final class CloudKitSyncEngine {
                 try recordPushResults(batchResults.saveResults, for: batch, context: context)
             }
         }
+    }
+
+    /// The local user's profile, when their membership of this child is about
+    /// to be uploaded.
+    ///
+    /// Each child has its own zone, so a profile already synced for one child
+    /// still has to be sent to the next one they join or create.
+    private func localProfileReference(
+        forPending pendingRecords: [SyncRecordReference],
+        childID: UUID
+    ) throws -> SyncRecordReference? {
+        guard let localUser = try userIdentityRepository.loadLocalUser() else {
+            return nil
+        }
+
+        let pendingMembershipIDs = Set(pendingRecords.filter { $0.recordType == .membership }.map(\.recordID))
+        let isLocalMembershipPending = try membershipRepository.loadMemberships(for: childID).contains {
+            $0.userID == localUser.id && pendingMembershipIDs.contains($0.id)
+        }
+
+        return isLocalMembershipPending
+            ? SyncRecordReference(recordType: .user, recordID: localUser.id)
+            : nil
     }
 
     private func recordPushResults(

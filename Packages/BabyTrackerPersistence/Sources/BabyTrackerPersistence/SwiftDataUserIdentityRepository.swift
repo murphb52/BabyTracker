@@ -92,6 +92,12 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
             return try mapUser(canonicalUser)
         }
 
+        // Saving marks the user as pending, so an unchanged link would upload
+        // the profile again on every refresh.
+        guard localUser.cloudKitUserRecordName != normalizedRecordName else {
+            return localUser
+        }
+
         var linkedUser = localUser
         linkedUser = try linkedUser.updating(
             displayName: linkedUser.displayName,
