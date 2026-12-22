@@ -10,6 +10,17 @@ public protocol CloudKitSyncControlling: AnyObject {
     /// Events loaded earlier are out of date once this has moved.
     var remoteEventChangeCount: Int { get }
 
+    /// Called after each saved page while history already on this device is
+    /// being downloaded again.
+    var onHistoryDownloadProgress: ((HistoryDownloadProgress) -> Void)? { get set }
+
+    /// Progress of an unfinished download of history already on this device,
+    /// or nil when there is nothing left to download again.
+    func loadHistoryDownloadProgress() throws -> HistoryDownloadProgress?
+    /// Makes the next refresh download every child's history again, as an
+    /// update that adds a record type does.
+    func requireHistoryDownload() throws
+
     func prepareForLaunch() async -> SyncStatusSummary
     func refreshAfterLocalWrite() async -> SyncStatusSummary
     func refreshForeground() async -> SyncStatusSummary

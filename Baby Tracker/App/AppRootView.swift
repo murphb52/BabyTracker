@@ -1,6 +1,7 @@
 import BabyTrackerFeature
 import BabyTrackerLiveActivities
 import SwiftUI
+import UIKit
 
 struct AppRootView: View {
     @State private var model: AppModel
@@ -22,6 +23,13 @@ struct AppRootView: View {
                     ShareAcceptanceLoadingView(
                         state: shareAcceptanceLoadingState,
                         continueAction: model.continueAfterAcceptingSharedChild
+                    )
+                        .toolbar(.hidden, for: .navigationBar)
+                } else if let historyDownloadState = model.historyDownload.state {
+                    HistoryDownloadView(
+                        state: historyDownloadState,
+                        retryAction: model.retryHistoryDownload,
+                        skipAction: model.skipHistoryDownloadScreen
                     )
                         .toolbar(.hidden, for: .navigationBar)
                 } else {
@@ -68,7 +76,8 @@ struct AppRootView: View {
                     .padding(.top, 8)
                 }
 
-                if let syncBannerState = model.syncBannerState {
+                // The download screen shows its own progress and errors.
+                if let syncBannerState = model.syncBannerState, model.historyDownload.state == nil {
                     SyncIndicatorView(state: syncBannerState)
                         .padding(.top, 8)
                         .padding(.trailing, 16)
@@ -91,6 +100,9 @@ struct AppRootView: View {
                 model.appDidEnterBackground()
                 scheduleBackgroundRefresh()
             }
+        }
+        .onChange(of: model.historyDownload.shouldKeepScreenAwake, initial: true) { _, shouldKeepScreenAwake in
+            UIApplication.shared.isIdleTimerDisabled = shouldKeepScreenAwake
         }
         .onOpenURL { url in
             if isDebugOptionsDeepLink(url) {

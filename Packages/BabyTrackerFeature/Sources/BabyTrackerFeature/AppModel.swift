@@ -31,6 +31,7 @@ public final class AppModel {
     public private(set) var nestImportState: NestImportState = .idle
     public private(set) var dataExportState: DataExportState = .idle
     public private(set) var syncBannerState: SyncBannerState?
+    public let historyDownload = HistoryDownloadPresenter()
 
     // MARK: - Flat profile data (replaces ChildProfileScreenState)
 
@@ -140,6 +141,9 @@ public final class AppModel {
         self.isReminderNotificationsEnabled = storedReminderNotificationsEnabled
         let storedEnabledEventKinds = eventVisibilityPreferenceStore.enabledEventKinds
         self.enabledEventKinds = storedEnabledEventKinds.isEmpty ? Set(BabyEventKind.allCases) : storedEnabledEventKinds
+        syncEngine.onHistoryDownloadProgress = { [historyDownload] progress in
+            historyDownload.update(progress)
+        }
     }
 
     public func load(performLaunchSync: Bool = true) {
@@ -152,6 +156,10 @@ public final class AppModel {
 
         guard performLaunchSync else {
             return
+        }
+
+        if let progress = unfinishedHistoryDownload() {
+            historyDownload.show(progress)
         }
 
         Task { @MainActor in
@@ -191,6 +199,8 @@ public final class AppModel {
     }
 
     public func requestSleepSheetPresentation() {
+        // The sheet belongs to the main screens, which the download screen replaces.
+        historyDownload.skip()
         sleepSheetRequestToken &+= 1
     }
 
@@ -308,6 +318,54 @@ public final class AppModel {
         await runSyncRefresh { await self.syncEngine.refreshForeground() }
     }
 
+    public func retryHistoryDownload() {
+        Task { @MainActor in
+            await refreshSyncStatus()
+        }
+    }
+
+    public func skipHistoryDownloadScreen() {
+        historyDownload.skip()
+    }
+
+    /// Downloads every child's history again, as an update that adds a record
+    /// type does. Offered in Debug Options for testing.
+    public func downloadHistoryAgain() {
+        do {
+            try syncEngine.requireHistoryDownload()
+        } catch {
+            setErrorMessage(resolveErrorMessage(for: error))
+            return
+        }
+
+        guard let progress = unfinishedHistoryDownload() else {
+            showTransientMessage("There's no synced history to download.")
+            return
+        }
+
+        historyDownload.show(progress)
+        resetNavigationStack()
+        retryHistoryDownload()
+    }
+
+    private func unfinishedHistoryDownload() -> HistoryDownloadProgress? {
+        do {
+            return try syncEngine.loadHistoryDownloadProgress()
+        } catch {
+            AppLogger.shared.log(.error, category: "CloudKitSync", "Couldn't read history download progress: \(error)")
+            return nil
+        }
+    }
+
+    private func finishHistoryDownloadSync(with summary: SyncStatusSummary) {
+        // Most syncs have no download screen to update, so skip the lookup.
+        let isScreenShowing = historyDownload.state != nil
+        historyDownload.syncFinished(
+            unfinishedProgress: isScreenShowing ? unfinishedHistoryDownload() : nil,
+            isAccountUnavailable: summary.isAccountUnavailable
+        )
+    }
+
     public func forceFullSyncRefresh() async {
         await runSyncRefresh(reloadingEvents: true) { await self.syncEngine.forceFullRefresh() }
     }
@@ -343,6 +401,7 @@ public final class AppModel {
     }
 
     private func syncAndReloadAfterRemoteNotification() async -> SyncStatusSummary {
+        historyDownload.syncStarted()
         let summary = await syncEngine.refreshAfterRemoteNotification()
         await scheduleRemoteSyncNotificationIfNeeded()
 
@@ -353,6 +412,7 @@ public final class AppModel {
         if summary.didApplyRemoteChanges {
             refresh(selecting: childSelectionStore.loadSelectedChildID())
         }
+        finishHistoryDownloadSync(with: summary)
 
         return summary
     }
@@ -1273,12 +1333,13 @@ public final class AppModel {
         }
     }
 
-    /// Food names previously logged for the current child, most-recent first.
+    /// Every distinct food name previously logged for the current child, most-recent first.
+    /// The food editor filters and caps these for its suggestion chips and lists them all in "View all foods".
     public func recentFoodNames() -> [String] {
         guard let currentChild else { return [] }
         return PerformanceLog.measure("Recent food names") {
             (try? FetchRecentFoodNamesUseCase(eventRepository: eventRepository)
-                .execute(.init(childID: currentChild.id))) ?? []
+                .execute(.init(childID: currentChild.id, limit: nil))) ?? []
         }
     }
 
@@ -2656,8 +2717,10 @@ public final class AppModel {
         defer { syncStallMonitor.finish(after: .milliseconds(500)) }
 
         setSyncIndicator(.syncing)
+        historyDownload.syncStarted()
         let summary = await operation()
         refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: reloadingEvents)
+        finishHistoryDownloadSync(with: summary)
         await rescheduleAllDriftNotificationsAsync()
         updateSyncIndicator(using: summary)
     }

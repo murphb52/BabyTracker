@@ -64,7 +64,9 @@ struct SyncStateRepositoryTests {
             databaseScope: .shared,
             zoneID: zoneID,
             tokenData: Data([0x01, 0x02, 0x03]),
-            lastSyncAt: Date(timeIntervalSince1970: 2_000)
+            lastSyncAt: Date(timeIntervalSince1970: 2_000),
+            recordTypesIdentifier: "Child,FoodEvent",
+            historyDownloadRecordCount: 200
         )
 
         try harness.syncRepository.saveAnchor(anchor)
@@ -81,6 +83,8 @@ struct SyncStateRepositoryTests {
         #expect(loadedAnchor.zoneID == zoneID)
         #expect(loadedAnchor.tokenData == anchor.tokenData)
         #expect(loadedAnchor.lastSyncAt == anchor.lastSyncAt)
+        #expect(loadedAnchor.recordTypesIdentifier == anchor.recordTypesIdentifier)
+        #expect(loadedAnchor.historyDownloadRecordCount == 200)
     }
 
     @Test
@@ -147,6 +151,22 @@ struct SyncStateRepositoryTests {
         #expect(try repository.loadSystemFields(for: first, databaseScope: .private) == Data([3]))
         #expect(try repository.loadSystemFields(for: first, databaseScope: .shared) == nil)
         #expect(try repository.loadSystemFields(for: second, databaseScope: .private) == nil)
+    }
+
+    @Test
+    func countsRecordsInOneZoneOnly() throws {
+        let store = try BabyTrackerModelStore(isStoredInMemoryOnly: true)
+        let repository = SwiftDataCloudKitRecordMetadataRepository(store: store)
+        let zoneID = CKRecordZone.ID(zoneName: "child-zone", ownerName: CKCurrentUserDefaultName)
+        let otherZoneID = CKRecordZone.ID(zoneName: "other-zone", ownerName: CKCurrentUserDefaultName)
+
+        for name in ["first", "second"] {
+            try repository.saveSystemFields(Data([1]), for: CKRecord.ID(recordName: name, zoneID: zoneID), databaseScope: .private)
+        }
+        try repository.saveSystemFields(Data([1]), for: CKRecord.ID(recordName: "first", zoneID: zoneID), databaseScope: .shared)
+        try repository.saveSystemFields(Data([1]), for: CKRecord.ID(recordName: "first", zoneID: otherZoneID), databaseScope: .private)
+
+        #expect(try repository.countRecords(in: zoneID, databaseScope: .private) == 2)
     }
 }
 

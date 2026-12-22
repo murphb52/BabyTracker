@@ -74,6 +74,21 @@ public final class SwiftDataCloudKitRecordMetadataRepository: CloudKitRecordMeta
         try store.saveChanges()
     }
 
+    public func countRecords(
+        in zoneID: CKRecordZone.ID,
+        databaseScope: CKDatabase.Scope
+    ) throws -> Int {
+        let zoneName = zoneID.zoneName
+        let ownerName = zoneID.ownerName
+        let databaseScopeRawValue = Self.databaseScopeRawValue(databaseScope)
+        let predicate = #Predicate<StoredCloudKitRecordMetadata> {
+            $0.zoneName == zoneName
+                && $0.ownerName == ownerName
+                && $0.databaseScopeRawValue == databaseScopeRawValue
+        }
+        return try modelContext.fetchCount(FetchDescriptor(predicate: predicate))
+    }
+
     private var modelContext: ModelContext {
         store.modelContainer.mainContext
     }

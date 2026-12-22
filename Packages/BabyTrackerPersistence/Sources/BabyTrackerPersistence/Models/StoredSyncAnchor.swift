@@ -9,6 +9,7 @@ final class StoredSyncAnchor {
     var tokenData: Data?
     var lastSyncAt: Date?
     var recordTypesIdentifier: String?
+    var historyDownloadRecordCount: Int?
 
     init(
         databaseScope: String,
@@ -16,7 +17,8 @@ final class StoredSyncAnchor {
         ownerName: String?,
         tokenData: Data?,
         lastSyncAt: Date?,
-        recordTypesIdentifier: String? = nil
+        recordTypesIdentifier: String? = nil,
+        historyDownloadRecordCount: Int? = nil
     ) {
         self.databaseScope = databaseScope
         self.zoneName = zoneName
@@ -24,5 +26,6 @@ final class StoredSyncAnchor {
         self.tokenData = tokenData
         self.lastSyncAt = lastSyncAt
         self.recordTypesIdentifier = recordTypesIdentifier
+        self.historyDownloadRecordCount = historyDownloadRecordCount
     }
 }

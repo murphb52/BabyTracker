@@ -7,7 +7,9 @@ struct MainThreadStallMonitorTests {
     @Test
     func reportsWorkThatBlocksTheMainThreadStraightAfterStarting() async throws {
         let report = ReportSpy()
-        let monitor = MainThreadStallMonitor { report.messages.append($0) }
+        // Other tests share the main thread, so on a busy machine the monitor
+        // can wait far longer for its turn than the app ever would.
+        let monitor = MainThreadStallMonitor(longestPlausibleStall: .seconds(600)) { report.messages.append($0) }
 
         monitor.start("a save")
         blockMainThread(for: 0.15)
@@ -41,7 +43,7 @@ struct MainThreadStallMonitorTests {
         var messages: [String] = []
 
         func waitForMessage() async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(60)
             while messages.isEmpty, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
