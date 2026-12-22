@@ -720,3 +720,7 @@ public struct ChildWorkspaceTabView: View {
         return max(now, startedAt.addingTimeInterval(1))
     }
 }
+
+#Preview {
+    ChildWorkspaceTabView(model: ChildProfilePreviewFactory.makeModel())
+}
