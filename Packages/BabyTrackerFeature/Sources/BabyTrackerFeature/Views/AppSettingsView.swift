@@ -106,6 +106,17 @@ public struct AppSettingsView: View {
                         )
                     }
                     .foregroundStyle(.primary)
+
+                    Button {
+                        model.downloadHistoryAgain()
+                    } label: {
+                        settingsRow(
+                            title: "Download History Again",
+                            value: nil,
+                            accessibilityIdentifier: "app-settings-download-history-row"
+                        )
+                    }
+                    .foregroundStyle(.primary)
                 }
             }
 

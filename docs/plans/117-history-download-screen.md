@@ -47,4 +47,4 @@ The app also forgets that it is partway through. The first saved page marks the 
 - Presenter: opening, progress, failing, retrying, skipping and closing.
 - App model: the screen opens at launch, closes when the sync finishes, and offers a retry when it fails.
 
-- [ ] Complete
+- [x] Complete

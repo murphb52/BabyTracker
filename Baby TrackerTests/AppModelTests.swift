@@ -2271,6 +2271,86 @@ struct AppModelTests {
         #expect(syncEngine.refreshAfterLocalWriteCount == 0)
     }
 
+    // MARK: - History download screen
+
+    @Test
+    func theDownloadScreenShowsProgressAndClosesWhenTheLaunchSyncFinishes() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 100)
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        var stateDuringSync: HistoryDownloadState?
+        syncEngine.syncWork = { [model = harness.model] in
+            syncEngine.onHistoryDownloadProgress?(HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 40))
+            stateDuringSync = model.historyDownload.state
+            syncEngine.unfinishedHistoryDownload = nil
+        }
+        harness.model.load()
+
+        #expect(harness.model.historyDownload.state == HistoryDownloadState(phase: .downloading, fractionCompleted: 0))
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake)
+
+        try await waitUntil { harness.model.historyDownload.state == nil }
+
+        #expect(stateDuringSync == HistoryDownloadState(phase: .downloading, fractionCompleted: 0.6))
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake == false)
+    }
+
+    @Test
+    func aFailedDownloadCanBeTriedAgain() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 50)
+        syncEngine.statusSummary = SyncStatusSummary(state: .failed, lastErrorDescription: "Offline")
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        harness.model.load()
+        try await waitUntil { harness.model.historyDownload.state?.phase == .stopped }
+        #expect(harness.model.historyDownload.shouldKeepScreenAwake == false)
+
+        syncEngine.statusSummary = SyncStatusSummary()
+        syncEngine.syncWork = { syncEngine.unfinishedHistoryDownload = nil }
+        harness.model.retryHistoryDownload()
+
+        try await waitUntil { harness.model.historyDownload.state == nil }
+    }
+
+    @Test
+    func theDownloadScreenDoesNotShowWhenThereIsNothingToDownload() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+
+        harness.model.load()
+
+        #expect(harness.model.historyDownload.state == nil)
+    }
+
+    @Test
+    func stoppingASleepFromTheLiveActivityClosesTheDownloadScreen() async throws {
+        let syncEngine = TestSyncEngine()
+        syncEngine.unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 50)
+        let harness = try Harness(syncEngine: syncEngine)
+        defer { harness.cleanUp() }
+        _ = try harness.seedOwnerProfile()
+        harness.model.load()
+
+        harness.model.requestSleepSheetPresentation()
+
+        #expect(harness.model.historyDownload.state == nil)
+    }
+
+    /// Lets work started on the main actor run until `condition` holds.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
+    }
+
     private func selectedTimelineItems(
         pages: [TimelineDayGridPageState],
         selectedDay: Date
@@ -2598,9 +2678,22 @@ extension AppModelTests {
         var refreshForegroundSummary: SyncStatusSummary?
         var remoteNotificationSummary: SyncStatusSummary?
         private(set) var refreshAfterLocalWriteCount = 0
+        var onHistoryDownloadProgress: ((HistoryDownloadProgress) -> Void)?
+        var unfinishedHistoryDownload: HistoryDownloadProgress?
+        /// Runs in place of the work of a launch or foreground sync.
+        var syncWork: (@MainActor () async -> Void)?
 
         func prepareForLaunch() async -> SyncStatusSummary {
-            statusSummary
+            await syncWork?()
+            return statusSummary
+        }
+
+        func loadHistoryDownloadProgress() throws -> HistoryDownloadProgress? {
+            unfinishedHistoryDownload
+        }
+
+        func requireHistoryDownload() throws {
+            unfinishedHistoryDownload = HistoryDownloadProgress(recordCount: 100, remainingRecordCount: 100)
         }
 
         func refreshAfterLocalWrite() async -> SyncStatusSummary {
@@ -2609,6 +2702,7 @@ extension AppModelTests {
         }
 
         func refreshForeground() async -> SyncStatusSummary {
+            await syncWork?()
             let summary = refreshForegroundSummary ?? statusSummary
             statusSummary = summary
             return summary
