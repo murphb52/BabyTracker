@@ -3,6 +3,8 @@ import SwiftData
 
 @Model
 final class StoredCloudKitRecordMetadata {
+    #Index<StoredCloudKitRecordMetadata>([\.storageKey])
+
     var storageKey: String = ""
     var recordName: String = ""
     var zoneName: String = ""

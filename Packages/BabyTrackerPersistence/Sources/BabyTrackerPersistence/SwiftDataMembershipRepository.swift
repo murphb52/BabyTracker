@@ -66,7 +66,7 @@ public final class SwiftDataMembershipRepository: CloudKitMembershipRepository {
             modelContext.insert(storedMembership)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     private func mapMembership(_ storedMembership: StoredMembership) throws -> Membership {
@@ -87,12 +87,6 @@ public final class SwiftDataMembershipRepository: CloudKitMembershipRepository {
             invitedAt: storedMembership.invitedAt,
             acceptedAt: storedMembership.acceptedAt
         )
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges {
-            try modelContext.save()
-        }
     }
 
     private func sortMemberships(_ left: Membership, _ right: Membership) -> Bool {

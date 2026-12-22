@@ -34,7 +34,7 @@ public final class SwiftDataFoodPresetRepository: FoodPresetRepository {
         stored.syncStateRawValue = SyncState.pendingSync.rawValue
         stored.lastSyncErrorCode = nil
         if existing == nil { modelContext.insert(stored) }
-        try saveChanges()
+        try store.saveChanges()
     }
 
     public func loadPreset(id: UUID) throws -> FoodPreset? {
@@ -65,7 +65,7 @@ public final class SwiftDataFoodPresetRepository: FoodPresetRepository {
         stored.updatedBy = deletedBy
         stored.syncStateRawValue = SyncState.pendingSync.rawValue
         stored.lastSyncErrorCode = nil
-        try saveChanges()
+        try store.saveChanges()
     }
 
     private var modelContext: ModelContext { store.modelContainer.mainContext }
@@ -106,9 +106,5 @@ public final class SwiftDataFoodPresetRepository: FoodPresetRepository {
         stored.updatedBy = preset.updatedBy
         stored.isDeleted = preset.isDeleted
         stored.deletedAt = preset.deletedAt
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges { try modelContext.save() }
     }
 }

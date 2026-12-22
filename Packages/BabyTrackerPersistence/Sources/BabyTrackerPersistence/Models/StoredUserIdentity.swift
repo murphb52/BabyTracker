@@ -29,3 +29,21 @@ final class StoredUserIdentity {
         self.lastSyncErrorCode = lastSyncErrorCode
     }
 }
+
+extension StoredUserIdentity: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .user, recordID: id)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredUserIdentity> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredUserIdentity> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredUserIdentity> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
+    }
+}

@@ -79,6 +79,10 @@ final class InMemorySyncStateRepository: SyncStateRepository {
         )
     }
 
+    func performBatch(_ work: () throws -> Void) throws {
+        try work()
+    }
+
     private func anchorKey(scope: CKDatabase.Scope, zoneID: CKRecordZone.ID?) -> String {
         let scopeString = scope == .shared ? "shared" : "private"
         let zoneName = zoneID?.zoneName ?? ""

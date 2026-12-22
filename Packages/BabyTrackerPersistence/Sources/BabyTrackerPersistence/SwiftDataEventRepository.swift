@@ -35,7 +35,7 @@ public final class SwiftDataEventRepository: EventRepository {
             try saveMedication(value)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     public func loadEvent(id: UUID) throws -> BabyEvent? {
@@ -194,7 +194,7 @@ public final class SwiftDataEventRepository: EventRepository {
             markDeleted(storedEvent, deletedAt: deletedAt, deletedBy: deletedBy)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     private var modelContext: ModelContext {
@@ -1152,11 +1152,5 @@ public final class SwiftDataEventRepository: EventRepository {
     private func markPending(_ storedEvent: StoredNappyEvent) {
         storedEvent.syncStateRawValue = SyncState.pendingSync.rawValue
         storedEvent.lastSyncErrorCode = nil
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges {
-            try modelContext.save()
-        }
     }
 }

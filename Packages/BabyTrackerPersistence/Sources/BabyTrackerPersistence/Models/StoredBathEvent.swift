@@ -3,7 +3,7 @@ import SwiftData
 
 @Model
 final class StoredBathEvent {
-    #Index<StoredBathEvent>([\.childID], [\.childID, \.occurredAt])
+    #Index<StoredBathEvent>([\.childID], [\.childID, \.occurredAt], [\.id], [\.lastSyncedAt])
 
     var id: UUID = UUID()
     var childID: UUID = UUID()
@@ -53,5 +53,23 @@ final class StoredBathEvent {
         self.syncStateRawValue = syncStateRawValue
         self.lastSyncedAt = lastSyncedAt
         self.lastSyncErrorCode = lastSyncErrorCode
+    }
+}
+
+extension StoredBathEvent: SyncTrackedModel {
+    var syncReference: SyncRecordReference {
+        SyncRecordReference(recordType: .bathEvent, recordID: id, childID: childID)
+    }
+
+    static func matching(id: UUID) -> Predicate<StoredBathEvent> {
+        #Predicate { $0.id == id }
+    }
+
+    static func notInSyncState(_ rawValue: String) -> Predicate<StoredBathEvent> {
+        #Predicate { $0.syncStateRawValue != rawValue }
+    }
+
+    static var mostRecentlySyncedFirst: SortDescriptor<StoredBathEvent> {
+        SortDescriptor(\.lastSyncedAt, order: .reverse)
     }
 }

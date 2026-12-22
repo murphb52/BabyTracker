@@ -771,7 +771,9 @@ public final class CloudKitSyncEngine {
                 savePolicy: .ifServerRecordUnchanged,
                 atomically: false
             )
-            try recordPushResults(batchResults.saveResults, for: batch, context: context)
+            try syncStateRepository.performBatch {
+                try recordPushResults(batchResults.saveResults, for: batch, context: context)
+            }
         }
     }
 
@@ -1096,22 +1098,24 @@ public final class CloudKitSyncEngine {
             didApplyRemoteChangesDuringRefresh = true
         }
 
-        for record in changes.modifiedRecords {
-            try save(record: record, within: context)
-        }
+        try syncStateRepository.performBatch {
+            for record in changes.modifiedRecords {
+                try save(record: record, within: context)
+            }
 
-        for deletion in changes.deletions {
-            try applyDeletion(deletion, within: context)
-        }
+            for deletion in changes.deletions {
+                try applyDeletion(deletion, within: context)
+            }
 
-        try syncStateRepository.saveAnchor(
-            SyncAnchor(
-                databaseScope: context.databaseScope,
-                zoneID: context.zoneID,
-                tokenData: changes.tokenData,
-                lastSyncAt: .now
+            try syncStateRepository.saveAnchor(
+                SyncAnchor(
+                    databaseScope: context.databaseScope,
+                    zoneID: context.zoneID,
+                    tokenData: changes.tokenData,
+                    lastSyncAt: .now
+                )
             )
-        )
+        }
     }
 
     private func save(record: CKRecord, within context: CloudKitChildContext) throws {

@@ -62,7 +62,7 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
             modelContext.insert(storedUser)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 
     public func linkLocalUser(toCloudKitUserRecordName recordName: String) throws -> UserIdentity? {
@@ -88,7 +88,7 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
             }
 
             userDefaults.set(canonicalUser.id.uuidString, forKey: DefaultsKey.localUserID)
-            try saveChanges()
+            try store.saveChanges()
             return try mapUser(canonicalUser)
         }
 
@@ -123,7 +123,7 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
         }
 
         try deleteUnreferencedUsers(excluding: localUserID == nil ? [] : [localUserID!])
-        try saveChanges()
+        try store.saveChanges()
     }
 
     /// Resets all stored data across all entity types and clears user defaults.
@@ -172,12 +172,6 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
             createdAt: storedUser.createdAt,
             cloudKitUserRecordName: storedUser.cloudKitUserRecordName
         )
-    }
-
-    private func saveChanges() throws {
-        if modelContext.hasChanges {
-            try modelContext.save()
-        }
     }
 
     private func markPendingSync(_ storedModel: StoredUserIdentity, errorCode: String?) {
@@ -331,6 +325,6 @@ public final class SwiftDataUserIdentityRepository: CloudKitUserIdentityReposito
             modelContext.delete(model)
         }
 
-        try saveChanges()
+        try store.saveChanges()
     }
 }
