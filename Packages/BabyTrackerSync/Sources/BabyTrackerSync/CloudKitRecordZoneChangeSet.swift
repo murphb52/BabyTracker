@@ -14,17 +14,21 @@ public struct CloudKitRecordZoneDeletion: Sendable {
 /// One page of changes in a record zone.
 public struct CloudKitRecordZoneChangeSet: Sendable {
     public let modifiedRecords: [CKRecord]
+    /// Records CloudKit reported as changed but couldn't deliver in this page.
+    public let failedRecordIDs: [CKRecord.ID]
     public let deletions: [CloudKitRecordZoneDeletion]
     public let tokenData: Data?
     public let moreComing: Bool
 
     public init(
         modifiedRecords: [CKRecord],
+        failedRecordIDs: [CKRecord.ID] = [],
         deletions: [CloudKitRecordZoneDeletion],
         tokenData: Data?,
         moreComing: Bool
     ) {
         self.modifiedRecords = modifiedRecords
+        self.failedRecordIDs = failedRecordIDs
         self.deletions = deletions
         self.tokenData = tokenData
         self.moreComing = moreComing

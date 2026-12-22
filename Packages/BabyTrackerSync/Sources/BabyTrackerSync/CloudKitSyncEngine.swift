@@ -1064,7 +1064,8 @@ public final class CloudKitSyncEngine {
                 continue
             }
 
-            try applyZoneChanges(changes, within: context)
+            let retriedRecords = try await downloadFailedRecords(changes.failedRecordIDs, within: context)
+            try applyZoneChanges(changes, retriedRecords: retriedRecords, within: context)
             tokenData = changes.tokenData
             hasMorePages = changes.moreComing
         }
@@ -1081,12 +1082,34 @@ public final class CloudKitSyncEngine {
         }
     }
 
+    /// Fetches records that a page of zone changes listed but couldn't deliver.
+    ///
+    /// The change token moves past them either way, so this is the only chance
+    /// to get them before they change again.
+    private func downloadFailedRecords(
+        _ recordIDs: [CKRecord.ID],
+        within context: CloudKitChildContext
+    ) async throws -> [CKRecord] {
+        guard !recordIDs.isEmpty else {
+            return []
+        }
+
+        let records = try await client.records(for: recordIDs, databaseScope: context.databaseScope)
+        let missingCount = recordIDs.count - records.count
+        if missingCount > 0 {
+            logger.error("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public): \(missingCount, privacy: .public) record(s) could not be downloaded")
+            AppLogger.shared.log(.error, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName): \(missingCount) record(s) could not be downloaded")
+        }
+        return Array(records.values)
+    }
+
     /// Saves one page of zone changes and then its change token.
     ///
     /// The token is stored per page so a long download that gets cut short
     /// resumes from the last page it saved instead of starting again.
     private func applyZoneChanges(
         _ changes: CloudKitRecordZoneChangeSet,
+        retriedRecords: [CKRecord],
         within context: CloudKitChildContext
     ) throws {
         let scope = context.databaseScope.logDescription
@@ -1094,13 +1117,20 @@ public final class CloudKitSyncEngine {
         logger.info("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public) (\(scope, privacy: .public)): \(changes.modifiedRecords.count, privacy: .public) modified, \(changes.deletions.count, privacy: .public) deleted, moreComing: \(changes.moreComing, privacy: .public) — types: \(recordTypes, privacy: .public)")
         AppLogger.shared.log(.info, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName) (\(scope)): \(changes.modifiedRecords.count) modified, \(changes.deletions.count) deleted, moreComing: \(changes.moreComing) — types: \(recordTypes)")
 
-        if !changes.modifiedRecords.isEmpty || !changes.deletions.isEmpty {
+        if !changes.modifiedRecords.isEmpty || !retriedRecords.isEmpty || !changes.deletions.isEmpty {
             didApplyRemoteChangesDuringRefresh = true
         }
 
         try syncStateRepository.performBatch {
-            for record in changes.modifiedRecords {
-                try save(record: record, within: context)
+            for record in changes.modifiedRecords + retriedRecords {
+                do {
+                    try save(record: record, within: context)
+                } catch where isInvalidRecordError(error) {
+                    // Failing the page here would fail every later refresh too,
+                    // because the token would never move past this record.
+                    logger.error("Skipping unreadable \(record.recordType, privacy: .public) \(record.recordID.recordName, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    AppLogger.shared.log(.error, category: "CloudKitSync", "Skipping unreadable \(record.recordType) \(record.recordID.recordName): \(error.localizedDescription)")
+                }
             }
 
             for deletion in changes.deletions {
@@ -1116,6 +1146,12 @@ public final class CloudKitSyncEngine {
                 )
             )
         }
+    }
+
+    /// Whether the record's contents broke a domain rule. Storage errors return
+    /// false, so they still stop the pull before its token is saved.
+    private func isInvalidRecordError(_ error: Error) -> Bool {
+        error is BabyEventError || error is NappyEntryError || error is ChildProfileValidationError
     }
 
     private func save(record: CKRecord, within context: CloudKitChildContext) throws {
@@ -1155,13 +1191,8 @@ public final class CloudKitSyncEngine {
             let membership = CloudKitRecordMapper.membership(from: record)
             logger.info("Saving membership from CloudKit — role: \(membership.role.rawValue, privacy: .public), status: \(membership.status.rawValue, privacy: .public), childID: \(membership.childID, privacy: .public)")
             AppLogger.shared.log(.info, category: "CloudKitSync", "Saving membership from CloudKit — role: \(membership.role.rawValue), status: \(membership.status.rawValue), childID: \(membership.childID)")
-            do {
-                try membershipRepository.saveMembership(membership)
-            } catch {
-                logger.error("Failed to save membership (role: \(membership.role.rawValue, privacy: .public), status: \(membership.status.rawValue, privacy: .public)): \(error.localizedDescription, privacy: .public)")
-                AppLogger.shared.log(.error, category: "CloudKitSync", "Failed to save membership (role: \(membership.role.rawValue), status: \(membership.status.rawValue)): \(error.localizedDescription)")
-                throw error
-            }
+            // Records arrive in any order, so a caregiver can come before the owner.
+            try membershipRepository.saveCloudKitMembership(membership)
             try syncStateRepository.updateSyncState(
                 for: SyncRecordReference(
                     recordType: .membership,

@@ -708,6 +708,81 @@ struct CloudKitSyncEngineTests {
         // Only the very first request was a full fetch — the retry resumed.
         #expect(await harness.client.zoneChangeRequests.map(\.tokenWasNil) == [true, false, false])
     }
+
+    // MARK: - Changes that must not be lost
+
+    @Test
+    func anUnreadableRecordDoesNotStopThePull() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        let unreadableRecord = CKRecord(
+            recordType: CloudKitConfiguration.bottleFeedRecordType,
+            recordID: CloudKitRecordNames.bottleFeedRecordID(eventID: UUID(), zoneID: family.zoneID)
+        )
+        await harness.client.seed([unreadableRecord])
+        try await harness.seedRemoteBottleFeed(
+            child: family.child,
+            authoredBy: UUID(),
+            occurredAt: Date(timeIntervalSince1970: 9_000)
+        )
+
+        let summary = await harness.syncEngine.refreshForeground()
+
+        #expect(summary.state == .upToDate)
+        #expect(try harness.eventRepository.loadTimeline(for: family.child.id, includingDeleted: false).count == 1)
+    }
+
+    @Test
+    func aCaregiverMembershipCanArriveBeforeTheOwners() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let child = try Child(name: "Poppy", createdBy: UUID())
+        let zoneID = CloudKitRecordNames.zoneID(for: child.id)
+        let caregiverMembership = Membership(
+            childID: child.id,
+            userID: UUID(),
+            role: .caregiver,
+            status: .active,
+            invitedAt: child.createdAt,
+            acceptedAt: child.createdAt
+        )
+        try harness.childRepository.saveChild(child)
+        try harness.childRepository.saveCloudKitChildContext(
+            CloudKitChildContext(childID: child.id, zoneID: zoneID, databaseScope: .private)
+        )
+        try await harness.client.modifyRecordZones(
+            saving: [CKRecordZone(zoneID: zoneID)],
+            deleting: [],
+            databaseScope: .private
+        )
+        await harness.client.seed([
+            CloudKitRecordMapper.membershipRecord(from: caregiverMembership, zoneID: zoneID),
+        ])
+
+        let summary = await harness.syncEngine.refreshForeground()
+
+        #expect(summary.state != .failed)
+        #expect(try harness.membershipRepository.loadMemberships(for: child.id) == [caregiverMembership])
+    }
+
+    @Test
+    func aRecordThatFailedToDownloadIsRequestedAgain() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        try await harness.seedRemoteBottleFeed(
+            child: family.child,
+            authoredBy: UUID(),
+            occurredAt: Date(timeIntervalSince1970: 9_000)
+        )
+
+        await harness.client.setFailsBottleFeedDownloads(true)
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(try harness.eventRepository.loadTimeline(for: family.child.id, includingDeleted: false).count == 1)
+    }
 }
 
 // MARK: - Test Harness
@@ -748,6 +823,48 @@ extension CloudKitSyncEngineTests {
         }
 
         func cleanUp() {}
+
+        /// Creates a child with an owner and syncs them, leaving nothing pending.
+        func seedSyncedFamily() async throws -> (owner: UserIdentity, child: Child, zoneID: CKRecordZone.ID) {
+            let createdAt = Date(timeIntervalSince1970: 1_000)
+            let owner = try UserIdentity(displayName: "Alex Parent", createdAt: createdAt)
+            let child = try Child(name: "Poppy", createdAt: createdAt, createdBy: owner.id)
+            try userIdentityRepository.saveLocalUser(owner)
+            try childRepository.saveChild(child)
+            try membershipRepository.saveMembership(
+                .owner(childID: child.id, userID: owner.id, createdAt: createdAt)
+            )
+
+            let summary = await syncEngine.refreshAfterLocalWrite()
+            try #require(summary.state == .upToDate)
+            await client.resetSavedRecordBatches()
+
+            return (owner, child, CloudKitRecordNames.zoneID(for: child.id))
+        }
+
+        func makeBottleFeed(childID: UUID, authoredBy authorID: UUID, amount: Int) throws -> BottleFeedEvent {
+            let occurredAt = Date(timeIntervalSince1970: 9_000)
+            return try BottleFeedEvent(
+                metadata: EventMetadata(
+                    childID: childID,
+                    occurredAt: occurredAt,
+                    createdAt: occurredAt,
+                    createdBy: authorID
+                ),
+                amountMilliliters: amount
+            )
+        }
+
+        func saveSyncedBottleFeed(childID: UUID, authoredBy authorID: UUID) throws {
+            let event = try makeBottleFeed(childID: childID, authoredBy: authorID, amount: 120)
+            try eventRepository.saveEvent(.bottleFeed(event))
+            try syncStateRepository.updateSyncState(
+                for: SyncRecordReference(recordType: .bottleFeedEvent, recordID: event.id, childID: childID),
+                state: .upToDate,
+                lastSyncedAt: .now,
+                lastSyncErrorCode: nil
+            )
+        }
 
         /// Puts a bottle feed authored by another caregiver into the child's
         /// zone, with the local CloudKit context already in place so a refresh
@@ -816,6 +933,8 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
     private var modifyRecordsCallsBeforeStall: Int?
     private var zoneChangesCallsBeforeStall: Int?
     private var zoneChangesPageSize: Int?
+    private var failsBottleFeedDownloads = false
+    private var uploadInterruption: (@MainActor @Sendable () throws -> Void)?
     private(set) var databaseChangeTokenWasNil: [Bool] = []
 
     func accountStatus() async throws -> CKAccountStatus {
@@ -846,6 +965,32 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
     /// Serves zone changes in pages, using the page's end offset as the token.
     func pageZoneChanges(pageSize: Int) {
         zoneChangesPageSize = pageSize
+    }
+
+    /// Reports bottle feeds as changed but undeliverable in zone changes.
+    /// They can still be fetched by ID.
+    func setFailsBottleFeedDownloads(_ fails: Bool) {
+        failsBottleFeedDownloads = fails
+    }
+
+    /// Runs `action` while the next upload is in flight.
+    func duringNextUpload(_ action: @escaping @MainActor @Sendable () throws -> Void) {
+        uploadInterruption = action
+    }
+
+    func record(withID recordID: CKRecord.ID) -> CKRecord? {
+        recordsByID[recordID]
+    }
+
+    /// Stores records as if another device had uploaded them.
+    func seed(_ records: [CKRecord]) {
+        for record in records {
+            recordsByID[record.recordID] = record
+        }
+    }
+
+    func resetZoneChangeRequests() {
+        zoneChangeRequests = []
     }
 
     func userRecordID() async throws -> CKRecord.ID {
@@ -938,6 +1083,10 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
             }
             modifyRecordsCallsBeforeStall = remainingCalls - 1
         }
+        if let interruption = uploadInterruption {
+            uploadInterruption = nil
+            try await interruption()
+        }
         savedRecordBatches.append((
             databaseScope: databaseScope,
             recordTypes: records.map(\.recordType),
@@ -1008,11 +1157,16 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
             zoneChangesCallsBeforeStall = remainingCalls - 1
         }
 
-        let zoneRecords = recordsByID.values.filter { $0.recordID.zoneID == zoneID }
+        let changedRecords = recordsByID.values.filter { $0.recordID.zoneID == zoneID }
+        let failedRecordIDs = failsBottleFeedDownloads
+            ? changedRecords.filter { $0.recordType == CloudKitConfiguration.bottleFeedRecordType }.map(\.recordID)
+            : []
+        let zoneRecords = changedRecords.filter { !failedRecordIDs.contains($0.recordID) }
 
         guard let zoneChangesPageSize else {
             return CloudKitRecordZoneChangeSet(
                 modifiedRecords: zoneRecords,
+                failedRecordIDs: failedRecordIDs,
                 deletions: [],
                 tokenData: nil,
                 moreComing: false
