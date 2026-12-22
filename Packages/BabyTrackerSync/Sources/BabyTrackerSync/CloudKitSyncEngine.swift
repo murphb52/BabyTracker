@@ -1043,26 +1043,54 @@ public final class CloudKitSyncEngine {
             zoneName: context.zoneID.zoneName,
             ownerName: context.zoneID.ownerName
         )
-        let changes: CloudKitRecordZoneChangeSet
-        do {
-            changes = try await client.recordZoneChanges(
-                in: context.zoneID,
-                databaseScope: context.databaseScope,
-                since: anchor?.tokenData
-            )
-        } catch let error as CKError where error.code == .changeTokenExpired {
-            logger.warning("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public): zone token expired, retrying with full fetch")
-            AppLogger.shared.log(.warning, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName): zone token expired, retrying with full fetch")
-            changes = try await client.recordZoneChanges(
-                in: context.zoneID,
-                databaseScope: context.databaseScope,
-                since: nil
-            )
+        var tokenData = anchor?.tokenData
+        var hasMorePages = true
+
+        while hasMorePages {
+            try Task.checkCancellation()
+            let changes: CloudKitRecordZoneChangeSet
+            do {
+                changes = try await client.recordZoneChanges(
+                    in: context.zoneID,
+                    databaseScope: context.databaseScope,
+                    since: tokenData
+                )
+            } catch let error as CKError where error.code == .changeTokenExpired && tokenData != nil {
+                logger.warning("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public): zone token expired, retrying with full fetch")
+                AppLogger.shared.log(.warning, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName): zone token expired, retrying with full fetch")
+                tokenData = nil
+                continue
+            }
+
+            try applyZoneChanges(changes, within: context)
+            tokenData = changes.tokenData
+            hasMorePages = changes.moreComing
         }
 
-        let recordTypes = changes.modifiedRecords.map(\.recordType)
-        logger.info("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public) (\(databaseScope, privacy: .public)): \(changes.modifiedRecords.count, privacy: .public) modified, \(changes.deletions.count, privacy: .public) deleted — types: \(recordTypes.joined(separator: ", "), privacy: .public)")
-        AppLogger.shared.log(.info, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName) (\(databaseScope)): \(changes.modifiedRecords.count) modified, \(changes.deletions.count) deleted — types: \(recordTypes.joined(separator: ", "))")
+        let childID = context.childID
+        let shareRecordID = context.shareRecordName.map {
+            CKRecord.ID(recordName: $0, zoneID: context.zoneID)
+        } ?? CloudKitRecordNames.zoneShareRecordID(zoneID: context.zoneID)
+        if let share = try await client.records(
+            for: [shareRecordID],
+            databaseScope: context.databaseScope
+        )[shareRecordID] as? CKShare {
+            cachePendingInvites(for: childID, share: share)
+        }
+    }
+
+    /// Saves one page of zone changes and then its change token.
+    ///
+    /// The token is stored per page so a long download that gets cut short
+    /// resumes from the last page it saved instead of starting again.
+    private func applyZoneChanges(
+        _ changes: CloudKitRecordZoneChangeSet,
+        within context: CloudKitChildContext
+    ) throws {
+        let scope = context.databaseScope.logDescription
+        let recordTypes = changes.modifiedRecords.map(\.recordType).joined(separator: ", ")
+        logger.info("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public) (\(scope, privacy: .public)): \(changes.modifiedRecords.count, privacy: .public) modified, \(changes.deletions.count, privacy: .public) deleted, moreComing: \(changes.moreComing, privacy: .public) — types: \(recordTypes, privacy: .public)")
+        AppLogger.shared.log(.info, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName) (\(scope)): \(changes.modifiedRecords.count) modified, \(changes.deletions.count) deleted, moreComing: \(changes.moreComing) — types: \(recordTypes)")
 
         if !changes.modifiedRecords.isEmpty || !changes.deletions.isEmpty {
             didApplyRemoteChangesDuringRefresh = true
@@ -1076,24 +1104,14 @@ public final class CloudKitSyncEngine {
             try applyDeletion(deletion, within: context)
         }
 
-        let updatedAnchor = SyncAnchor(
-            databaseScope: context.databaseScope,
-            zoneID: context.zoneID,
-            tokenData: changes.tokenData,
-            lastSyncAt: .now
+        try syncStateRepository.saveAnchor(
+            SyncAnchor(
+                databaseScope: context.databaseScope,
+                zoneID: context.zoneID,
+                tokenData: changes.tokenData,
+                lastSyncAt: .now
+            )
         )
-        try syncStateRepository.saveAnchor(updatedAnchor)
-
-        let childID = context.childID
-        let shareRecordID = context.shareRecordName.map {
-            CKRecord.ID(recordName: $0, zoneID: context.zoneID)
-        } ?? CloudKitRecordNames.zoneShareRecordID(zoneID: context.zoneID)
-        if let share = try await client.records(
-            for: [shareRecordID],
-            databaseScope: context.databaseScope
-        )[shareRecordID] as? CKShare {
-            cachePendingInvites(for: childID, share: share)
-        }
     }
 
     private func save(record: CKRecord, within context: CloudKitChildContext) throws {

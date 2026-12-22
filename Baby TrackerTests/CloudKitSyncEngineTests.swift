@@ -672,6 +672,42 @@ struct CloudKitSyncEngineTests {
         let pendingAfter = try harness.syncStateRepository.loadPendingRecords().count
         #expect(pendingAfter == pendingBefore - 400)
     }
+
+    @Test
+    func aDownloadCutShortResumesFromTheLastSavedPage() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        for index in 0..<3 {
+            try await harness.seedRemoteBottleFeed(
+                child: child,
+                authoredBy: UUID(),
+                occurredAt: Date(timeIntervalSince1970: 9_000 + TimeInterval(index * 60))
+            )
+        }
+
+        // The first page downloads, the second hangs until the pass is cancelled.
+        await harness.client.pageZoneChanges(pageSize: 2)
+        await harness.client.stallZoneChanges(afterCalls: 1)
+        harness.syncEngine.requestTimeout = .milliseconds(200)
+        let cutShortSummary = await harness.syncEngine.forceFullRefresh()
+
+        #expect(cutShortSummary.state == .failed)
+        #expect(try harness.eventRepository.loadTimeline(for: child.id, includingDeleted: false).count == 2)
+
+        await harness.client.stallZoneChanges(afterCalls: nil)
+        harness.syncEngine.requestTimeout = .seconds(120)
+        let resumedSummary = await harness.syncEngine.refreshForeground()
+
+        #expect(resumedSummary.state != .failed)
+        #expect(try harness.eventRepository.loadTimeline(for: child.id, includingDeleted: false).count == 3)
+        // Only the very first request was a full fetch — the retry resumed.
+        #expect(await harness.client.zoneChangeRequests.map(\.tokenWasNil) == [true, false, false])
+    }
 }
 
 // MARK: - Test Harness
@@ -778,6 +814,8 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
     private var stallsAccountStatus = false
     private var expiresDatabaseChangeTokens = false
     private var modifyRecordsCallsBeforeStall: Int?
+    private var zoneChangesCallsBeforeStall: Int?
+    private var zoneChangesPageSize: Int?
     private(set) var databaseChangeTokenWasNil: [Bool] = []
 
     func accountStatus() async throws -> CKAccountStatus {
@@ -799,6 +837,15 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
 
     func stallModifyRecords(afterCalls calls: Int) {
         modifyRecordsCallsBeforeStall = calls
+    }
+
+    func stallZoneChanges(afterCalls calls: Int?) {
+        zoneChangesCallsBeforeStall = calls
+    }
+
+    /// Serves zone changes in pages, using the page's end offset as the token.
+    func pageZoneChanges(pageSize: Int) {
+        zoneChangesPageSize = pageSize
     }
 
     func userRecordID() async throws -> CKRecord.ID {
@@ -953,10 +1000,35 @@ fileprivate actor CloudKitClientSpy: CloudKitClient {
             throw CKError(.zoneNotFound)
         }
 
+        if let remainingCalls = zoneChangesCallsBeforeStall {
+            if remainingCalls == 0 {
+                // Only ends when the calling task is cancelled.
+                try await Task.sleep(for: .seconds(3600))
+            }
+            zoneChangesCallsBeforeStall = remainingCalls - 1
+        }
+
+        let zoneRecords = recordsByID.values.filter { $0.recordID.zoneID == zoneID }
+
+        guard let zoneChangesPageSize else {
+            return CloudKitRecordZoneChangeSet(
+                modifiedRecords: zoneRecords,
+                deletions: [],
+                tokenData: nil,
+                moreComing: false
+            )
+        }
+
+        let sortedRecords = zoneRecords.sorted { $0.recordID.recordName < $1.recordID.recordName }
+        let pageStart = tokenData.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
+        let page = Array(sortedRecords.dropFirst(pageStart).prefix(zoneChangesPageSize))
+        let pageEnd = pageStart + page.count
+
         return CloudKitRecordZoneChangeSet(
-            modifiedRecords: recordsByID.values.filter { $0.recordID.zoneID == zoneID },
+            modifiedRecords: page,
             deletions: [],
-            tokenData: nil
+            tokenData: Data(String(pageEnd).utf8),
+            moreComing: pageEnd < sortedRecords.count
         )
     }
 

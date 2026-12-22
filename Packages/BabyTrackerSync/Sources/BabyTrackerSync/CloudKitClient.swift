@@ -38,6 +38,8 @@ public protocol CloudKitClient: Sendable {
         in databaseScope: CKDatabase.Scope,
         since tokenData: Data?
     ) async throws -> CloudKitDatabaseChangeSet
+    /// Fetches one page of changes. Call again with the returned token while
+    /// `moreComing` is true.
     func recordZoneChanges(
         in zoneID: CKRecordZone.ID,
         databaseScope: CKDatabase.Scope,

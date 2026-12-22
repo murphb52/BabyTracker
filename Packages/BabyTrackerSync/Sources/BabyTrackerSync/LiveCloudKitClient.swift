@@ -125,40 +125,23 @@ public struct LiveCloudKitClient: CloudKitClient {
         databaseScope: CKDatabase.Scope,
         since tokenData: Data?
     ) async throws -> CloudKitRecordZoneChangeSet {
-        var modifiedRecords: [CKRecord] = []
-        var deletions: [CloudKitRecordZoneDeletion] = []
-        var currentToken = try token(from: tokenData)
-        var latestTokenData = tokenData
+        let changes = try await database(for: databaseScope).recordZoneChanges(
+            inZoneWith: zoneID,
+            since: try token(from: tokenData)
+        )
 
-        while true {
-            try Task.checkCancellation()
-            let changes = try await database(for: databaseScope).recordZoneChanges(
-                inZoneWith: zoneID,
-                since: currentToken
-            )
-
-            modifiedRecords.append(contentsOf: changes.modificationResultsByID.compactMap { _, result in
+        return CloudKitRecordZoneChangeSet(
+            modifiedRecords: changes.modificationResultsByID.compactMap { _, result in
                 try? result.get().record
-            })
-            deletions.append(contentsOf: changes.deletions.map { deletion in
+            },
+            deletions: changes.deletions.map { deletion in
                 CloudKitRecordZoneDeletion(
                     recordID: deletion.recordID,
                     recordType: deletion.recordType
                 )
-            })
-            latestTokenData = try archive(token: changes.changeToken)
-
-            guard changes.moreComing else {
-                break
-            }
-
-            currentToken = changes.changeToken
-        }
-
-        return CloudKitRecordZoneChangeSet(
-            modifiedRecords: modifiedRecords,
-            deletions: deletions,
-            tokenData: latestTokenData
+            },
+            tokenData: try archive(token: changes.changeToken),
+            moreComing: changes.moreComing
         )
     }
 

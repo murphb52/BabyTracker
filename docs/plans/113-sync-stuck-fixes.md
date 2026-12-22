@@ -48,6 +48,12 @@ token expires, every refresh fails at the same point.
    batches of 400. Record each batch's results as soon as it saves, instead
    of after every batch, so an interrupted import doesn't re-upload the
    batches that already landed.
+4. **Download zones one page at a time.** `CloudKitClient.recordZoneChanges`
+   returns a single page with a `moreComing` flag, and the engine loops. The
+   10 s limit then applies to each page rather than to the whole download,
+   which matters once a child has months of history. Each page's records and
+   change token are saved before the next is fetched, so a download that is
+   cut short resumes from the last saved page.
 
 ## Tests
 
@@ -57,5 +63,7 @@ token expires, every refresh fails at the same point.
   refresh succeeds.
 - A push whose second batch stalls keeps the first 400 records marked as
   synced.
+- A download whose second page stalls keeps the first page, and the next
+  refresh resumes from that page's token.
 
 - [x] Complete
