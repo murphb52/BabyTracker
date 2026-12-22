@@ -29,9 +29,7 @@ public enum TodaySummaryCalculator {
             calendar.date(byAdding: .day, value: 1, to: selectedDay) ?? selectedDay
         }
 
-        let todayEvents = allEvents.filter {
-            calendar.isDate($0.metadata.occurredAt, inSameDayAs: selectedDay)
-        }
+        let todayEvents = events(on: selectedDay, from: allEvents, calendar: calendar)
 
         // Bottle feeds
         let bottleFeeds = todayEvents.compactMap { event -> BottleFeedEvent? in
@@ -212,12 +210,12 @@ public enum TodaySummaryCalculator {
         calendar: Calendar
     ) -> TodayChartData {
         let today = calendar.startOfDay(for: selectedDay)
-        let todayEvents = allEvents.filter { calendar.isDate($0.metadata.occurredAt, inSameDayAs: today) }
+        let todayEvents = events(on: today, from: allEvents, calendar: calendar)
 
         // Collect the 7 complete days before today
         let historicalDays: [[BabyEvent]] = (1...7).compactMap { offset -> [BabyEvent]? in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            return allEvents.filter { calendar.isDate($0.metadata.occurredAt, inSameDayAs: day) }
+            return events(on: day, from: allEvents, calendar: calendar)
         }
 
         return TodayChartData(
@@ -561,6 +559,20 @@ public enum TodaySummaryCalculator {
 
     // MARK: - Private helpers
 
+    /// Works out the day's boundaries once and compares dates with them.
+    /// Asking the calendar about every event made this screen slow to build
+    /// once there were months of history.
+    private static func events(
+        on day: Date,
+        from allEvents: [BabyEvent],
+        calendar: Calendar
+    ) -> [BabyEvent] {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
+        return allEvents.filter {
+            $0.metadata.occurredAt >= interval.start && $0.metadata.occurredAt < interval.end
+        }
+    }
+
     private static func sleepDurationMinutes(for event: SleepEvent) -> Int? {
         guard let endedAt = event.endedAt else { return nil }
         return max(1, Int(endedAt.timeIntervalSince(event.startedAt) / 60))
@@ -688,18 +700,25 @@ public enum TodaySummaryCalculator {
         now: Date,
         calendar: Calendar
     ) -> Int {
-        let daySet = Set(events.map { calendar.startOfDay(for: $0.metadata.occurredAt) })
-        guard !daySet.isEmpty else { return 0 }
-
+        let newestFirst = events.map(\.metadata.occurredAt).sorted(by: >)
         var streak = 0
-        var currentDay = calendar.startOfDay(for: now)
+        var nextIndex = newestFirst.startIndex
+        var currentDay = calendar.dateInterval(of: .day, for: now)
 
-        while daySet.contains(currentDay) {
-            streak += 1
-            guard let previousDay = calendar.date(byAdding: .day, value: -1, to: currentDay) else {
+        // Walk back a day at a time so the calendar is asked about each day in
+        // the streak, not about every event.
+        while let day = currentDay {
+            while nextIndex < newestFirst.endIndex, newestFirst[nextIndex] >= day.end {
+                nextIndex += 1
+            }
+
+            guard nextIndex < newestFirst.endIndex, newestFirst[nextIndex] >= day.start else {
                 break
             }
-            currentDay = previousDay
+
+            streak += 1
+            currentDay = calendar.date(byAdding: .day, value: -1, to: day.start)
+                .flatMap { calendar.dateInterval(of: .day, for: $0) }
         }
 
         return streak

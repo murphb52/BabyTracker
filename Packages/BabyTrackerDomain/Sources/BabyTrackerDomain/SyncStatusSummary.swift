@@ -12,17 +12,23 @@ public struct SyncStatusSummary: Equatable, Sendable {
     /// have changed.
     public let didApplyRemoteChanges: Bool
 
+    /// Whether the refresh stopped because this device can't use iCloud, for
+    /// example because nobody is signed in.
+    public let isAccountUnavailable: Bool
+
     public init(
         state: SyncState = .upToDate,
         pendingRecordCount: Int = 0,
         lastSyncAt: Date? = nil,
         lastErrorDescription: String? = nil,
-        didApplyRemoteChanges: Bool = false
+        didApplyRemoteChanges: Bool = false,
+        isAccountUnavailable: Bool = false
     ) {
         self.state = state
         self.pendingRecordCount = pendingRecordCount
         self.lastSyncAt = lastSyncAt
         self.lastErrorDescription = lastErrorDescription
         self.didApplyRemoteChanges = didApplyRemoteChanges
+        self.isAccountUnavailable = isAccountUnavailable
     }
 }

@@ -37,6 +37,8 @@ public final class CloudKitSyncEngine {
     /// deletions locally. Surfaced on `SyncStatusSummary` so background
     /// wake-ups can report an accurate fetch result to iOS.
     private var didApplyRemoteChangesDuringRefresh = false
+    public private(set) var remoteEventChangeCount = 0
+    public var onHistoryDownloadProgress: ((HistoryDownloadProgress) -> Void)?
     /// The refresh pass currently in flight, if any. New passes queue behind it.
     private var activeRefreshTask: Task<SyncStatusSummary, Never>?
     /// The longest a single CloudKit request may run before the refresh pass
@@ -231,6 +233,63 @@ public final class CloudKitSyncEngine {
     public func loadPendingChangeCounts() throws -> [SyncRecordType: Int] {
         let pending = try syncStateRepository.loadPendingRecords()
         return Dictionary(grouping: pending, by: \.recordType).mapValues(\.count)
+    }
+
+    public func loadHistoryDownloadProgress() throws -> HistoryDownloadProgress? {
+        var recordCount = 0
+        var remainingRecordCount = 0
+        var isUnfinished = false
+
+        // Zones that are already done still count towards the total, so
+        // progress doesn't jump back when one child's zone finishes.
+        for context in try loadKnownZoneContexts() {
+            let zoneRecordCount = try recordMetadataRepository.countRecords(
+                in: context.zoneID,
+                databaseScope: context.databaseScope
+            )
+            recordCount += zoneRecordCount
+
+            if let downloadedCount = try loadZoneAnchor(for: context)?.unfinishedHistoryDownloadRecordCount {
+                isUnfinished = true
+                remainingRecordCount += max(zoneRecordCount - downloadedCount, 0)
+            }
+        }
+
+        return isUnfinished
+            ? HistoryDownloadProgress(recordCount: recordCount, remainingRecordCount: remainingRecordCount)
+            : nil
+    }
+
+    public func requireHistoryDownload() throws {
+        for context in try loadKnownZoneContexts() {
+            guard let anchor = try loadZoneAnchor(for: context) else {
+                continue
+            }
+
+            try syncStateRepository.saveAnchor(
+                SyncAnchor(
+                    databaseScope: context.databaseScope,
+                    zoneID: context.zoneID,
+                    tokenData: anchor.tokenData,
+                    lastSyncAt: anchor.lastSyncAt,
+                    recordTypesIdentifier: nil
+                )
+            )
+        }
+    }
+
+    private func loadKnownZoneContexts() throws -> [CloudKitChildContext] {
+        try childRepository.loadAllChildren().compactMap { child in
+            try childRepository.loadCloudKitChildContext(id: child.id)
+        }
+    }
+
+    private func loadZoneAnchor(for context: CloudKitChildContext) throws -> SyncAnchor? {
+        try syncStateRepository.loadAnchor(
+            databaseScope: context.databaseScope == .shared ? "shared" : "private",
+            zoneName: context.zoneID.zoneName,
+            ownerName: context.zoneID.ownerName
+        )
     }
 
     public func leaveShare(childID: UUID) async throws {
@@ -515,7 +574,8 @@ public final class CloudKitSyncEngine {
             state: .failed,
             pendingRecordCount: localSummary.pendingRecordCount,
             lastSyncAt: localSummary.lastSyncAt,
-            lastErrorDescription: accountStatus == .noAccount ? "Sync unavailable. Sign in to iCloud." : "Sync unavailable right now."
+            lastErrorDescription: accountStatus == .noAccount ? "Sync unavailable. Sign in to iCloud." : "Sync unavailable right now.",
+            isAccountUnavailable: true
         )
     }
 
@@ -557,6 +617,7 @@ public final class CloudKitSyncEngine {
                 try childRepository.purgeChildData(id: childID)
                 pendingInvitesByChildID[childID] = []
                 didApplyRemoteChangesDuringRefresh = true
+                remoteEventChangeCount += 1
             }
 
             for zoneID in changes.modifiedZoneIDs {
@@ -928,17 +989,10 @@ public final class CloudKitSyncEngine {
         context: CloudKitChildContext,
         forceFullFetch: Bool = false
     ) async throws {
-        let databaseScope = context.databaseScope == .shared ? "shared" : "private"
         // Clearing the anchor turns this into a complete zone snapshot fetch.
-        let anchor = forceFullFetch ? nil : try syncStateRepository.loadAnchor(
-            databaseScope: databaseScope,
-            zoneName: context.zoneID.zoneName,
-            ownerName: context.zoneID.ownerName
-        )
-        // A token saved before this version could read every current record type
-        // has already moved past the records it skipped, so start again.
-        let canResume = anchor?.recordTypesIdentifier == CloudKitConfiguration.syncedRecordTypesIdentifier
-        var tokenData = canResume ? anchor?.tokenData : nil
+        let anchor = forceFullFetch ? nil : try loadZoneAnchor(for: context)
+        var tokenData = anchor?.coversCurrentRecordTypes == true ? anchor?.tokenData : nil
+        var historyDownloadRecordCount = anchor?.unfinishedHistoryDownloadRecordCount
         var hasMorePages = true
 
         while hasMorePages {
@@ -954,11 +1008,24 @@ public final class CloudKitSyncEngine {
                 logger.warning("pullZoneSnapshot \(context.zoneID.zoneName, privacy: .public): zone token expired, retrying with full fetch")
                 AppLogger.shared.log(.warning, category: "CloudKitSync", "pullZoneSnapshot \(context.zoneID.zoneName): zone token expired, retrying with full fetch")
                 tokenData = nil
+                historyDownloadRecordCount = historyDownloadRecordCount.map { _ in 0 }
                 continue
             }
 
             let retriedRecords = try await downloadFailedRecords(changes.failedRecordIDs, within: context)
-            try applyZoneChanges(changes, retriedRecords: retriedRecords, within: context)
+            let pageRecordCount = changes.modifiedRecords.count + retriedRecords.count
+            historyDownloadRecordCount = changes.moreComing
+                ? historyDownloadRecordCount.map { $0 + pageRecordCount }
+                : nil
+            try applyZoneChanges(
+                changes,
+                retriedRecords: retriedRecords,
+                historyDownloadRecordCount: historyDownloadRecordCount,
+                within: context
+            )
+            if historyDownloadRecordCount != nil, let progress = try loadHistoryDownloadProgress() {
+                onHistoryDownloadProgress?(progress)
+            }
             tokenData = changes.tokenData
             hasMorePages = changes.moreComing
         }
@@ -1003,6 +1070,7 @@ public final class CloudKitSyncEngine {
     private func applyZoneChanges(
         _ changes: CloudKitRecordZoneChangeSet,
         retriedRecords: [CKRecord],
+        historyDownloadRecordCount: Int?,
         within context: CloudKitChildContext
     ) throws {
         let scope = context.databaseScope.logDescription
@@ -1012,6 +1080,13 @@ public final class CloudKitSyncEngine {
 
         if !changes.modifiedRecords.isEmpty || !retriedRecords.isEmpty || !changes.deletions.isEmpty {
             didApplyRemoteChangesDuringRefresh = true
+        }
+
+        let timer = StepTimer()
+        defer {
+            if !changes.modifiedRecords.isEmpty {
+                PerformanceLog.record("Store \(changes.modifiedRecords.count) downloaded changes: \(timer.summary)")
+            }
         }
 
         try syncStateRepository.performBatch {
@@ -1036,7 +1111,8 @@ public final class CloudKitSyncEngine {
                     zoneID: context.zoneID,
                     tokenData: changes.tokenData,
                     lastSyncAt: .now,
-                    recordTypesIdentifier: CloudKitConfiguration.syncedRecordTypesIdentifier
+                    recordTypesIdentifier: CloudKitConfiguration.syncedRecordTypesIdentifier,
+                    historyDownloadRecordCount: historyDownloadRecordCount
                 )
             )
         }
@@ -1125,7 +1201,8 @@ public final class CloudKitSyncEngine {
              CloudKitConfiguration.bathRecordType,
              CloudKitConfiguration.medicationRecordType:
             let event = try CloudKitRecordMapper.event(from: record)
-            if let localEvent = try eventRepository.loadEvent(id: event.id),
+            let localEvent = try eventRepository.loadEvent(id: event.id)
+            if let localEvent,
                LastWriteWinsResolver.prefersLocal(localEvent.metadata, over: event.metadata) {
                 // If our local copy is newer, keep it. This avoids stale CloudKit pulls
                 // overwriting edits that haven't been pushed yet.
@@ -1133,6 +1210,10 @@ public final class CloudKitSyncEngine {
             }
 
             try eventRepository.saveEvent(event)
+            // A pull also returns the records this device has just uploaded.
+            if localEvent.map({ isSameVersion($0.metadata, event.metadata) }) != true {
+                remoteEventChangeCount += 1
+            }
             try syncStateRepository.updateSyncState(
                 for: SyncRecordReference(
                     recordType: recordType(for: event),
@@ -1160,6 +1241,15 @@ public final class CloudKitSyncEngine {
         default:
             return
         }
+    }
+
+    /// Every edit moves `updatedAt`, so it identifies a version of an event.
+    /// The tolerance allows for dates being rounded to the millisecond when
+    /// they are stored.
+    private func isSameVersion(_ left: EventMetadata, _ right: EventMetadata) -> Bool {
+        left.updatedBy == right.updatedBy
+            && left.isDeleted == right.isDeleted
+            && abs(left.updatedAt.timeIntervalSince(right.updatedAt)) < 0.002
     }
 
     private func trackRemoteCaregiverChange(for event: BabyEvent) throws {
@@ -1205,6 +1295,7 @@ public final class CloudKitSyncEngine {
         if deletion.recordType == CloudKitConfiguration.childRecordType {
             let childID = childID(fromRecordName: deletion.recordID.recordName)
             try childRepository.purgeChildData(id: childID)
+            remoteEventChangeCount += 1
         }
 
         _ = context

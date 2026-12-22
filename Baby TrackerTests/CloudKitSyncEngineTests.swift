@@ -529,6 +529,7 @@ struct CloudKitSyncEngineTests {
         let summary = await harness.syncEngine.refreshAfterRemoteNotification()
 
         #expect(summary.didApplyRemoteChanges == false)
+        #expect(harness.syncEngine.remoteEventChangeCount == 0)
     }
 
     @Test
@@ -550,6 +551,74 @@ struct CloudKitSyncEngineTests {
         let summary = await harness.syncEngine.refreshAfterRemoteNotification()
 
         #expect(summary.didApplyRemoteChanges)
+        #expect(harness.syncEngine.remoteEventChangeCount == 1)
+    }
+
+    @Test
+    func pullingBackThisDevicesOwnUploadIsNotARemoteEventChange() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        try harness.membershipRepository.saveMembership(
+            .owner(childID: child.id, userID: localUser.id, createdAt: child.createdAt)
+        )
+        _ = await harness.syncEngine.refreshForeground()
+
+        let event = try BottleFeedEvent(
+            metadata: EventMetadata(childID: child.id, occurredAt: .now, createdBy: localUser.id),
+            amountMilliliters: 120
+        )
+        try harness.eventRepository.saveEvent(.bottleFeed(event))
+
+        let uploadSummary = await harness.syncEngine.refreshAfterLocalWrite()
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(uploadSummary.didApplyRemoteChanges)
+        #expect(harness.syncEngine.remoteEventChangeCount == 0)
+    }
+
+    @Test
+    func aRemoteDateRoundedInStorageIsNotARemoteEventChange() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        let zoneID = try await harness.seedRemoteBottleFeed(
+            child: child,
+            authoredBy: localUser.id,
+            occurredAt: Date(timeIntervalSince1970: 9_000)
+        )
+        _ = await harness.syncEngine.refreshForeground()
+        let changeCount = harness.syncEngine.remoteEventChangeCount
+        let stored = try #require(try harness.eventRepository.loadTimeline(for: child.id, includingDeleted: false).first)
+
+        func upload(_ amount: Int, updatedAfter interval: TimeInterval) async throws {
+            var metadata = stored.metadata
+            metadata.markUpdated(at: metadata.updatedAt.addingTimeInterval(interval), by: localUser.id)
+            let event = try BottleFeedEvent(metadata: metadata, amountMilliliters: amount)
+            _ = try await harness.client.modifyRecords(
+                saving: [CloudKitRecordMapper.eventRecord(from: .bottleFeed(event), zoneID: zoneID)],
+                deleting: [],
+                databaseScope: .private,
+                savePolicy: .changedKeys,
+                atomically: true
+            )
+        }
+
+        try await upload(120, updatedAfter: 0.0005)
+        _ = await harness.syncEngine.refreshForeground()
+        #expect(harness.syncEngine.remoteEventChangeCount == changeCount)
+
+        try await upload(150, updatedAfter: 60)
+        _ = await harness.syncEngine.refreshForeground()
+        #expect(harness.syncEngine.remoteEventChangeCount == changeCount + 1)
     }
 
     @Test
@@ -825,6 +894,82 @@ struct CloudKitSyncEngineTests {
         #expect(try harness.eventRepository.loadTimeline(for: family.child.id, includingDeleted: false).count == 1)
     }
 
+    // MARK: - Downloading history again
+
+    @Test
+    func aFullySyncedHistoryHasNothingToDownloadAgain() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        _ = try await harness.seedSyncedFamily()
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(try harness.syncEngine.loadHistoryDownloadProgress() == nil)
+    }
+
+    @Test
+    func aFirstDownloadIsNotReportedAsDownloadingAgain() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let localUser = try UserIdentity(displayName: "Alex Parent")
+        let child = try Child(name: "Poppy", createdBy: localUser.id)
+        try harness.userIdentityRepository.saveLocalUser(localUser)
+        try harness.childRepository.saveChild(child)
+        try await harness.seedRemoteBottleFeeds(3, child: child)
+        await harness.client.pageZoneChanges(pageSize: 1)
+        var reports: [HistoryDownloadProgress] = []
+        harness.syncEngine.onHistoryDownloadProgress = { reports.append($0) }
+
+        #expect(try harness.syncEngine.loadHistoryDownloadProgress() == nil)
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(reports.isEmpty)
+    }
+
+    @Test
+    func downloadingHistoryAgainReportsProgressAfterEachPage() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        _ = try await harness.seedSyncedHistoryOfTenRecords()
+        var reports: [HistoryDownloadProgress] = []
+        harness.syncEngine.onHistoryDownloadProgress = { reports.append($0) }
+
+        try harness.syncEngine.requireHistoryDownload()
+        let progressBeforeSync = try harness.syncEngine.loadHistoryDownloadProgress()
+        await harness.client.pageZoneChanges(pageSize: 4)
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(progressBeforeSync == HistoryDownloadProgress(recordCount: 10, remainingRecordCount: 10))
+        #expect(reports.map(\.remainingRecordCount) == [6, 2])
+        #expect(try harness.syncEngine.loadHistoryDownloadProgress() == nil)
+    }
+
+    @Test
+    func aHistoryDownloadCutShortIsRememberedAndResumed() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        _ = try await harness.seedSyncedHistoryOfTenRecords()
+        try harness.syncEngine.requireHistoryDownload()
+        await harness.client.resetZoneChangeRequests()
+
+        await harness.client.pageZoneChanges(pageSize: 4)
+        await harness.client.stallZoneChanges(afterCalls: 1)
+        harness.syncEngine.requestTimeout = .milliseconds(200)
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(
+            try harness.syncEngine.loadHistoryDownloadProgress()
+                == HistoryDownloadProgress(recordCount: 10, remainingRecordCount: 6)
+        )
+
+        await harness.client.stallZoneChanges(afterCalls: nil)
+        harness.syncEngine.requestTimeout = .seconds(120)
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(try harness.syncEngine.loadHistoryDownloadProgress() == nil)
+        // One full fetch and its stalled second page, then the last two pages.
+        #expect(await harness.client.zoneChangeRequests.map(\.tokenWasNil) == [true, false, false, false])
+    }
+
     @Test
     func anUnreadableRecordDoesNotStopThePull() async throws {
         let harness = SyncEngineHarness()
@@ -1037,6 +1182,25 @@ extension CloudKitSyncEngineTests {
                 lastSyncedAt: .now,
                 lastSyncErrorCode: nil
             )
+        }
+
+        /// Syncs a family's child, owner and membership plus seven events.
+        func seedSyncedHistoryOfTenRecords() async throws -> Child {
+            let family = try await seedSyncedFamily()
+            try await seedRemoteBottleFeeds(7, child: family.child)
+            let summary = await syncEngine.forceFullRefresh()
+            try #require(summary.state == .upToDate)
+            return family.child
+        }
+
+        func seedRemoteBottleFeeds(_ count: Int, child: Child) async throws {
+            for index in 0..<count {
+                try await seedRemoteBottleFeed(
+                    child: child,
+                    authoredBy: UUID(),
+                    occurredAt: Date(timeIntervalSince1970: 9_000 + TimeInterval(index * 60))
+                )
+            }
         }
 
         /// Puts a bottle feed authored by another caregiver into the child's

@@ -44,15 +44,32 @@ public final class EventHistoryViewModel {
             return cached.value
         }
 
+        let value = PerformanceLog.measure("Events list") {
+            makeSections(
+                from: currentEvents,
+                filter: filter,
+                preferredFeedVolumeUnit: preferredFeedVolumeUnit
+            )
+        }
+
+        cachedSections = (currentEvents, filter, preferredFeedVolumeUnit, value)
+        return value
+    }
+
+    private func makeSections(
+        from events: [BabyEvent],
+        filter: EventFilter,
+        preferredFeedVolumeUnit: FeedVolumeUnit
+    ) -> [EventHistorySectionViewState] {
         let filtered = filter.isEmpty
-            ? currentEvents
-            : currentEvents.filter { filter.matches($0) }
+            ? events
+            : events.filter { filter.matches($0) }
 
         let grouped = Dictionary(grouping: filtered) { event in
             calendar.startOfDay(for: event.metadata.occurredAt)
         }
 
-        let value = grouped
+        return grouped
             .map { day, events in
                 EventHistorySectionViewState(
                     date: day,
@@ -63,9 +80,6 @@ public final class EventHistoryViewModel {
                 )
             }
             .sorted { $0.date > $1.date }
-
-        cachedSections = (currentEvents, filter, preferredFeedVolumeUnit, value)
-        return value
     }
 
     public var activeFilter: EventFilter {
