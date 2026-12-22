@@ -747,7 +747,57 @@ struct CloudKitSyncEngineTests {
         #expect(await harness.client.record(withID: userRecordID) != nil)
     }
 
+    @Test
+    func repairingAMembershipDoesNotUploadTheWholeHistory() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        try harness.saveSyncedBottleFeed(childID: family.child.id, authoredBy: family.owner.id)
+
+        // Onboarding again gives this device a new local user.
+        let newUser = try UserIdentity(displayName: "Alex Parent")
+        try harness.userIdentityRepository.saveLocalUser(newUser)
+        _ = await harness.syncEngine.refreshForeground()
+
+        let uploadedTypes = await harness.client.savedRecordBatches.flatMap(\.recordTypes)
+        let memberships = try harness.membershipRepository.loadMemberships(for: family.child.id)
+        #expect(memberships.map(\.userID) == [newUser.id])
+        #expect(Set(uploadedTypes) == ["Membership", "UserIdentity"])
+        #expect(try harness.syncStateRepository.loadPendingRecords().isEmpty)
+    }
+
     // MARK: - Changes that must not be lost
+
+    @Test
+    func anEditMadeDuringAnUploadIsUploadedNext() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        let event = try harness.makeBottleFeed(childID: family.child.id, authoredBy: family.owner.id, amount: 90)
+        let editedEvent = try event.updating(
+            amountMilliliters: 150,
+            occurredAt: event.metadata.occurredAt,
+            milkType: event.milkType,
+            updatedAt: event.metadata.updatedAt.addingTimeInterval(60),
+            updatedBy: family.owner.id
+        )
+        try harness.eventRepository.saveEvent(.bottleFeed(event))
+
+        let eventRepository = harness.eventRepository
+        await harness.client.duringNextUpload {
+            try eventRepository.saveEvent(.bottleFeed(editedEvent))
+        }
+        _ = await harness.syncEngine.refreshAfterLocalWrite()
+
+        let pendingAfterFirstUpload = try harness.syncStateRepository.loadPendingRecords()
+        #expect(pendingAfterFirstUpload.map(\.recordID) == [event.id])
+
+        _ = await harness.syncEngine.refreshAfterLocalWrite()
+
+        let recordID = CloudKitRecordNames.bottleFeedRecordID(eventID: event.id, zoneID: family.zoneID)
+        #expect(await harness.client.record(withID: recordID)?["amountMilliliters"] as? Int == 150)
+        #expect(try harness.syncStateRepository.loadPendingRecords().isEmpty)
+    }
 
     @Test
     func anUnreadableRecordDoesNotStopThePull() async throws {

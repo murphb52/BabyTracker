@@ -617,7 +617,11 @@ public final class CloudKitSyncEngine {
                 )
                 AppLogger.shared.log(.info, category: "CloudKitSync", "Child — \(memberships.count) membership(s) in local store")
                 if try repairOrphanedMembershipIfNeeded(for: child, context: context) {
-                    try await pushZoneSnapshot(for: child.id, context: context)
+                    try await pushPendingChanges(
+                        for: child.id,
+                        context: context,
+                        pendingRecords: try syncStateRepository.loadPendingRecords()
+                    )
                 }
                 continue
             }
@@ -817,6 +821,15 @@ public final class CloudKitSyncEngine {
                         for: savedRecord.recordID,
                         databaseScope: context.databaseScope
                     )
+                    let currentLocalRecord = try localRecord(
+                        for: outboundRecord.reference,
+                        childID: context.childID
+                    )
+                    guard currentLocalRecord == outboundRecord.localRecord else {
+                        // Edited while it was uploading. Leave it pending so the
+                        // next push sends the edit.
+                        continue
+                    }
                     try syncStateRepository.updateSyncState(
                         for: outboundRecord.reference,
                         state: .upToDate,
@@ -834,159 +847,6 @@ public final class CloudKitSyncEngine {
                     AppLogger.shared.log(.error, category: "CloudKitSync", "pushPendingChanges failed for \(outboundRecord.record.recordType): \(error.localizedDescription)")
                 }
             }
-        }
-    }
-
-    private func pushZoneSnapshot(
-        for childID: UUID,
-        context: CloudKitChildContext
-    ) async throws {
-        guard let child = try childRepository.loadChild(id: childID) else {
-            return
-        }
-
-        let memberships = try membershipRepository.loadMemberships(for: childID)
-        let users = try userIdentityRepository.loadUsers(for: memberships.map(\.userID) + [child.createdBy])
-        let events = try eventRepository.loadTimeline(
-            for: childID,
-            includingDeleted: true
-        )
-        let foodPresets = try foodPresetRepository?.loadPresets(for: childID, includingDeleted: true) ?? []
-
-        let childRecord = CloudKitRecordMapper.childRecord(from: child, zoneID: context.zoneID)
-        var recordsToSave: [CKRecord] = [childRecord]
-        recordsToSave.append(contentsOf: users.map {
-            CloudKitRecordMapper.userRecord(
-                from: $0,
-                zoneID: context.zoneID
-            )
-        })
-        recordsToSave.append(contentsOf: memberships.map { CloudKitRecordMapper.membershipRecord(from: $0, zoneID: context.zoneID) })
-        recordsToSave.append(contentsOf: events.map { CloudKitRecordMapper.eventRecord(from: $0, zoneID: context.zoneID) })
-        recordsToSave.append(contentsOf: foodPresets.map { CloudKitRecordMapper.foodPresetRecord(from: $0, zoneID: context.zoneID) })
-
-        let existingRecords = try await client.records(
-            for: recordsToSave.map(\.recordID),
-            databaseScope: context.databaseScope
-        )
-
-        var filteredSaves: [CKRecord] = []
-        for record in recordsToSave {
-            if let remoteRecord = existingRecords[record.recordID],
-               let localEvent = try? event(from: record),
-               let remoteEvent = try? event(from: remoteRecord),
-               !LastWriteWinsResolver.prefersLocal(localEvent.metadata, over: remoteEvent.metadata) {
-                try eventRepository.saveEvent(remoteEvent)
-                try syncStateRepository.updateSyncState(
-                    for: SyncRecordReference(
-                        recordType: recordType(for: remoteEvent),
-                        recordID: remoteEvent.id,
-                        childID: remoteEvent.metadata.childID
-                    ),
-                    state: .upToDate,
-                    lastSyncedAt: .now,
-                    lastSyncErrorCode: nil
-                )
-                continue
-            }
-
-            if let remoteRecord = existingRecords[record.recordID],
-               isNonEventRecord(record),
-               let remoteModifiedAt = remoteRecord.modificationDate,
-               let localUpdatedAt = localUpdatedAt(for: record),
-               remoteModifiedAt > localUpdatedAt {
-                logger.debug("pushZoneSnapshot — skipping \(record.recordType, privacy: .public) \(record.recordID.recordName, privacy: .public): remote version is newer")
-                AppLogger.shared.log(.debug, category: "CloudKitSync", "pushZoneSnapshot — skipping \(record.recordType) \(record.recordID.recordName): remote version is newer")
-                continue
-            }
-
-            filteredSaves.append(record)
-        }
-
-        let savedTypes = filteredSaves.map(\.recordType).joined(separator: ", ")
-        logger.info("pushZoneSnapshot '\(child.name, privacy: .private)' — saving \(filteredSaves.count, privacy: .public) record(s) to \(context.databaseScope.logDescription, privacy: .public): [\(savedTypes, privacy: .public)]")
-        AppLogger.shared.log(.info, category: "CloudKitSync", "pushZoneSnapshot — saving \(filteredSaves.count) record(s) to \(context.databaseScope.logDescription): [\(savedTypes)]")
-        let results = try await client.modifyRecords(
-            saving: filteredSaves,
-            deleting: [],
-            databaseScope: context.databaseScope,
-            savePolicy: .changedKeys,
-            atomically: true
-        )
-        logger.info("pushZoneSnapshot '\(child.name, privacy: .private)' — modifyRecords succeeded")
-        AppLogger.shared.log(.info, category: "CloudKitSync", "pushZoneSnapshot — modifyRecords succeeded")
-
-        for record in filteredSaves {
-            if case let .success(savedRecord)? = results.saveResults[record.recordID] {
-                try recordMetadataRepository.saveSystemFields(
-                    CloudKitSystemFieldsCoder.encode(savedRecord),
-                    for: savedRecord.recordID,
-                    databaseScope: context.databaseScope
-                )
-            }
-        }
-
-        try syncStateRepository.updateSyncState(
-            for: SyncRecordReference(recordType: .child, recordID: child.id, childID: child.id),
-            state: .upToDate,
-            lastSyncedAt: .now,
-            lastSyncErrorCode: nil
-        )
-
-        for membership in memberships {
-            logger.info("pushZoneSnapshot — marking membership upToDate: id=\(membership.id, privacy: .public) role=\(membership.role.rawValue, privacy: .public)")
-            AppLogger.shared.log(.info, category: "CloudKitSync", "pushZoneSnapshot — marking membership upToDate: id=\(membership.id) role=\(membership.role.rawValue)")
-            try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(
-                    recordType: .membership,
-                    recordID: membership.id,
-                    childID: childID
-                ),
-                state: .upToDate,
-                lastSyncedAt: .now,
-                lastSyncErrorCode: nil
-            )
-        }
-
-        for user in users {
-            try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(recordType: .user, recordID: user.id),
-                state: .upToDate,
-                lastSyncedAt: .now,
-                lastSyncErrorCode: nil
-            )
-        }
-
-        for event in events {
-            try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(
-                    recordType: recordType(for: event),
-                    recordID: event.id,
-                    childID: event.metadata.childID
-                ),
-                state: .upToDate,
-                lastSyncedAt: .now,
-                lastSyncErrorCode: nil
-            )
-        }
-
-        for preset in foodPresets {
-            try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(recordType: .foodPreset, recordID: preset.id, childID: preset.childID),
-                state: .upToDate,
-                lastSyncedAt: .now,
-                lastSyncErrorCode: nil
-            )
-        }
-
-        let shareRecordID = context.shareRecordName.map {
-            CKRecord.ID(recordName: $0, zoneID: context.zoneID)
-        } ?? CloudKitRecordNames.zoneShareRecordID(zoneID: context.zoneID)
-        if let share = try await client.records(
-            for: [shareRecordID],
-            databaseScope: context.databaseScope
-        )[shareRecordID] as? CKShare {
-            cachePendingInvites(for: childID, share: share)
         }
     }
 
@@ -1029,6 +889,10 @@ public final class CloudKitSyncEngine {
                 for: savedRecord.recordID,
                 databaseScope: context.databaseScope
             )
+        }
+
+        guard try childRepository.loadChild(id: child.id) == child else {
+            return
         }
 
         try syncStateRepository.updateSyncState(
@@ -1461,10 +1325,6 @@ public final class CloudKitSyncEngine {
         return UUID(uuidString: rawValue) ?? UUID()
     }
 
-    private func event(from record: CKRecord) throws -> BabyEvent {
-        try CloudKitRecordMapper.event(from: record)
-    }
-
     private func throwIfRefreshFailed(_ summary: SyncStatusSummary) throws {
         guard summary.state == .failed else {
             return
@@ -1489,42 +1349,6 @@ public final class CloudKitSyncEngine {
             .bathEvent
         case .medication:
             .medicationEvent
-        }
-    }
-
-    private func isNonEventRecord(_ record: CKRecord) -> Bool {
-        switch record.recordType {
-        case CloudKitConfiguration.childRecordType,
-             CloudKitConfiguration.membershipRecordType,
-             CloudKitConfiguration.userRecordType,
-             CloudKitConfiguration.foodPresetRecordType:
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// Returns the best available local timestamp for comparing against the
-    /// remote record's server-side modificationDate. Each record type uses the
-    /// most recently updated domain field written by the record mapper.
-    private func localUpdatedAt(for record: CKRecord) -> Date? {
-        switch record.recordType {
-        case CloudKitConfiguration.childRecordType,
-             CloudKitConfiguration.userRecordType:
-            return record["updatedAt"] as? Date ?? record["createdAt"] as? Date
-        case CloudKitConfiguration.membershipRecordType:
-            // acceptedAt is set when the caregiver accepts the share, making it
-            // the most recent mutation timestamp for a membership record.
-            let acceptedAt = record["acceptedAt"] as? Date
-            let invitedAt = record["invitedAt"] as? Date
-            if let acceptedAt, let invitedAt {
-                return max(acceptedAt, invitedAt)
-            }
-            return acceptedAt ?? invitedAt
-        case CloudKitConfiguration.foodPresetRecordType:
-            return record["updatedAt"] as? Date ?? record["createdAt"] as? Date
-        default:
-            return nil
         }
     }
 
@@ -1556,67 +1380,55 @@ public final class CloudKitSyncEngine {
         childID: UUID,
         context: CloudKitChildContext
     ) throws -> OutboundRecord? {
-        let zoneID = context.zoneID
+        guard let localRecord = try localRecord(for: reference, childID: childID) else {
+            return nil
+        }
 
+        return OutboundRecord(
+            reference: reference,
+            localRecord: localRecord,
+            record: try hydratedRecord(
+                from: cloudKitRecord(from: localRecord, zoneID: context.zoneID),
+                databaseScope: context.databaseScope
+            )
+        )
+    }
+
+    private func localRecord(
+        for reference: SyncRecordReference,
+        childID: UUID
+    ) throws -> SyncedLocalRecord? {
         switch reference.recordType {
         case .child:
-            guard let child = try childRepository.loadChild(id: reference.recordID) else {
-                return nil
-            }
-            return OutboundRecord(
-                reference: SyncRecordReference(recordType: .child, recordID: child.id, childID: child.id),
-                record: try hydratedRecord(
-                    from: CloudKitRecordMapper.childRecord(from: child, zoneID: zoneID),
-                    databaseScope: context.databaseScope
-                )
-            )
+            try childRepository.loadChild(id: reference.recordID).map(SyncedLocalRecord.child)
         case .user:
-            guard let user = try userIdentityRepository.loadUsers(for: [reference.recordID]).first else {
-                return nil
-            }
-            return OutboundRecord(
-                reference: SyncRecordReference(recordType: .user, recordID: user.id),
-                record: try hydratedRecord(
-                    from: CloudKitRecordMapper.userRecord(from: user, zoneID: zoneID),
-                    databaseScope: context.databaseScope
-                )
-            )
+            try userIdentityRepository.loadUsers(for: [reference.recordID]).first.map(SyncedLocalRecord.user)
         case .membership:
-            guard let membership = try membershipRepository.loadMemberships(for: childID)
-                .first(where: { $0.id == reference.recordID }) else {
-                return nil
-            }
-            return OutboundRecord(
-                reference: SyncRecordReference(recordType: .membership, recordID: membership.id, childID: membership.childID),
-                record: try hydratedRecord(
-                    from: CloudKitRecordMapper.membershipRecord(from: membership, zoneID: zoneID),
-                    databaseScope: context.databaseScope
-                )
-            )
+            try membershipRepository.loadMemberships(for: childID)
+                .first(where: { $0.id == reference.recordID })
+                .map(SyncedLocalRecord.membership)
         case .breastFeedEvent, .bottleFeedEvent, .foodEvent, .sleepEvent, .nappyEvent, .bathEvent, .medicationEvent:
-            guard let event = try eventRepository.loadEvent(id: reference.recordID) else {
-                return nil
-            }
-            return OutboundRecord(
-                reference: SyncRecordReference(
-                    recordType: recordType(for: event),
-                    recordID: event.id,
-                    childID: event.metadata.childID
-                ),
-                record: try hydratedRecord(
-                    from: CloudKitRecordMapper.eventRecord(from: event, zoneID: zoneID),
-                    databaseScope: context.databaseScope
-                )
-            )
+            try eventRepository.loadEvent(id: reference.recordID).map(SyncedLocalRecord.event)
         case .foodPreset:
-            guard let preset = try foodPresetRepository?.loadPreset(id: reference.recordID) else { return nil }
-            return OutboundRecord(
-                reference: SyncRecordReference(recordType: .foodPreset, recordID: preset.id, childID: preset.childID),
-                record: try hydratedRecord(
-                    from: CloudKitRecordMapper.foodPresetRecord(from: preset, zoneID: zoneID),
-                    databaseScope: context.databaseScope
-                )
-            )
+            try foodPresetRepository?.loadPreset(id: reference.recordID).map(SyncedLocalRecord.foodPreset)
+        }
+    }
+
+    private func cloudKitRecord(
+        from localRecord: SyncedLocalRecord,
+        zoneID: CKRecordZone.ID
+    ) -> CKRecord {
+        switch localRecord {
+        case let .child(child):
+            CloudKitRecordMapper.childRecord(from: child, zoneID: zoneID)
+        case let .user(user):
+            CloudKitRecordMapper.userRecord(from: user, zoneID: zoneID)
+        case let .membership(membership):
+            CloudKitRecordMapper.membershipRecord(from: membership, zoneID: zoneID)
+        case let .event(event):
+            CloudKitRecordMapper.eventRecord(from: event, zoneID: zoneID)
+        case let .foodPreset(preset):
+            CloudKitRecordMapper.foodPresetRecord(from: preset, zoneID: zoneID)
         }
     }
 
@@ -1665,6 +1477,7 @@ public final class CloudKitSyncEngine {
 extension CloudKitSyncEngine {
     private struct OutboundRecord {
         let reference: SyncRecordReference
+        let localRecord: SyncedLocalRecord
         let record: CKRecord
     }
 
