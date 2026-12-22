@@ -96,6 +96,8 @@ public final class AppModel {
     private var undoDeleteTask: Task<Void, Never>?
     private var syncIndicatorDismissTask: Task<Void, Never>?
     private var transientMessageDismissTask: Task<Void, Never>?
+    private let saveStallMonitor = MainThreadStallMonitor()
+    private let syncStallMonitor = MainThreadStallMonitor()
 
     public init(
         childRepository: any ChildRepository,
@@ -1232,7 +1234,9 @@ public final class AppModel {
 
     public func sleepStartSuggestions() -> [(label: String, date: Date)] {
         guard let currentChild else { return [] }
-        let timeline = (try? eventRepository.loadTimeline(for: currentChild.id, includingDeleted: false)) ?? []
+        let timeline = PerformanceLog.measure("Sleep start suggestions") {
+            (try? eventRepository.loadTimeline(for: currentChild.id, includingDeleted: false)) ?? []
+        }
 
         var suggestions: [(label: String, date: Date)] = []
         let timeFormatter = Date.FormatStyle(date: .omitted, time: .shortened)
@@ -1254,22 +1258,28 @@ public final class AppModel {
 
     public func smartBottleAmounts() -> [Int] {
         guard let currentChild else { return [] }
-        return (try? FetchSmartBottleAmountsUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id, referenceTime: Date()))) ?? []
+        return PerformanceLog.measure("Bottle amount suggestions") {
+            (try? FetchSmartBottleAmountsUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id, referenceTime: Date()))) ?? []
+        }
     }
 
     /// Medicine names previously logged for the current child, most-recent first.
     public func recentMedicineNames() -> [String] {
         guard let currentChild else { return [] }
-        return (try? FetchRecentMedicineNamesUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id))) ?? []
+        return PerformanceLog.measure("Recent medicine names") {
+            (try? FetchRecentMedicineNamesUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id))) ?? []
+        }
     }
 
     /// Food names previously logged for the current child, most-recent first.
     public func recentFoodNames() -> [String] {
         guard let currentChild else { return [] }
-        return (try? FetchRecentFoodNamesUseCase(eventRepository: eventRepository)
-            .execute(.init(childID: currentChild.id))) ?? []
+        return PerformanceLog.measure("Recent food names") {
+            (try? FetchRecentFoodNamesUseCase(eventRepository: eventRepository)
+                .execute(.init(childID: currentChild.id))) ?? []
+        }
     }
 
     @discardableResult
@@ -1479,9 +1489,14 @@ public final class AppModel {
         onSuccess: (() -> Void)? = nil,
         _ operation: () throws -> UUID?
     ) -> Bool {
+        saveStallMonitor.start("a save")
+        defer { saveStallMonitor.finish(after: .seconds(1)) }
+
         do {
-            if let eventID = try operation() {
-                updateEventHistory(withEventID: eventID)
+            try PerformanceLog.measure("Save event") {
+                if let eventID = try operation() {
+                    updateEventHistory(withEventID: eventID)
+                }
             }
             onSuccess?()
             refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: false)
@@ -1627,6 +1642,9 @@ public final class AppModel {
     /// - Parameter reloadingEvents: Pass `false` when only `eventHistory` or the
     ///   way it is shown has changed. Synced changes are picked up either way.
     private func refresh(selecting selectedChildID: UUID?, reloadingEvents: Bool = true) {
+        var timer = StepTimer()
+        defer { PerformanceLog.record("Refresh screens: \(timer.summary), \(events.count) events") }
+
         do {
             localUser = try userIdentityRepository.loadLocalUser()
 
@@ -1676,19 +1694,23 @@ public final class AppModel {
             childSelectionStore.saveSelectedChildID(currentSummary.child.id)
             synchronizeTimelineSelection(for: currentSummary.child.id)
 
-            let visibleEvents = try loadVisibleEvents(
-                for: currentSummary.child.id,
-                reloading: reloadingEvents
-            )
+            let visibleEvents = try timer.measure("history") {
+                try loadVisibleEvents(
+                    for: currentSummary.child.id,
+                    reloading: reloadingEvents
+                )
+            }
             let loadedFoodPresets = try foodPresetRepository.loadPresets(
                 for: currentSummary.child.id,
                 includingDeleted: false
             )
-            let builtTimelinePages = loadTimelinePages(
-                child: currentSummary.child,
-                from: visibleEvents,
-                days: timelineVisibleDays(for: timelineSelectedDay)
-            )
+            let builtTimelinePages = timer.measure("day pages") {
+                loadTimelinePages(
+                    child: currentSummary.child,
+                    from: visibleEvents,
+                    days: timelineVisibleDays(for: timelineSelectedDay)
+                )
+            }
             let currentActiveSleep = try eventRepository.loadActiveSleepEvent(for: currentSummary.child.id)
             let childMemberships = try membershipRepository.loadMemberships(for: currentSummary.child.id)
             let userIDs = childMemberships.map(\.userID)
@@ -1701,7 +1723,9 @@ public final class AppModel {
             }
 
             let status = CloudKitStatusViewState(summary: syncEngine.statusSummary)
-            let pendingCounts = (try? syncEngine.loadPendingChangeCounts()) ?? [:]
+            let pendingCounts = timer.measure("pending changes") {
+                (try? syncEngine.loadPendingChangeCounts()) ?? [:]
+            }
             let builtPendingChanges: [PendingChangeSummaryItem] = [
                 (.bathEvent,        "drop.fill",                   "Baths"),
                 (.breastFeedEvent, "figure.seated.side.air.upper", "Breast feeds"),
@@ -1723,10 +1747,14 @@ public final class AppModel {
                     statusLabel: invite.acceptanceStatus == .pending ? "Pending invitation" : "Invited"
                 )
             }
-            let stripDataset = buildTimelineStripDatasetUseCase.execute(
-                events: visibleEvents,
-                calendar: calendar
-            )
+            let builtStripColumns = timer.measure("week strip") {
+                buildTimelineStripColumns(
+                    from: buildTimelineStripDatasetUseCase.execute(
+                        events: visibleEvents,
+                        calendar: calendar
+                    )
+                )
+            }
 
             // Set flat observable properties — triggers ViewModel recomputation
             events = visibleEvents
@@ -1735,7 +1763,7 @@ public final class AppModel {
             currentMembership = resolvedMembership
             activeSleep = currentActiveSleep
             timelinePages = builtTimelinePages
-            timelineStripColumns = buildTimelineStripColumns(from: stripDataset)
+            timelineStripColumns = builtStripColumns
             cloudKitStatus = status
             memberships = childMemberships
             membershipUsers = users
@@ -2202,6 +2230,8 @@ public final class AppModel {
         syncIndicatorDismissTask = nil
         transientMessageDismissTask?.cancel()
         transientMessageDismissTask = nil
+        saveStallMonitor.stop()
+        syncStallMonitor.stop()
     }
 
     private func startUndoDeleteExpiryTask() {
@@ -2622,6 +2652,9 @@ public final class AppModel {
         reloadingEvents: Bool = false,
         _ operation: @escaping @MainActor () async -> SyncStatusSummary
     ) async {
+        syncStallMonitor.start("a sync")
+        defer { syncStallMonitor.finish(after: .milliseconds(500)) }
+
         setSyncIndicator(.syncing)
         let summary = await operation()
         refresh(selecting: childSelectionStore.loadSelectedChildID(), reloadingEvents: reloadingEvents)

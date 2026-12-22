@@ -1016,6 +1016,13 @@ public final class CloudKitSyncEngine {
             didApplyRemoteChangesDuringRefresh = true
         }
 
+        let timer = StepTimer()
+        defer {
+            if !changes.modifiedRecords.isEmpty {
+                PerformanceLog.record("Store \(changes.modifiedRecords.count) downloaded changes: \(timer.summary)")
+            }
+        }
+
         try syncStateRepository.performBatch {
             for record in changes.modifiedRecords + retriedRecords {
                 do {
