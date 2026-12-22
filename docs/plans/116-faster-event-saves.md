@@ -18,9 +18,10 @@ Every save reloads the whole event history and rebuilds the data for every scree
 1. **Week strip.** Work out the day boundaries once and find each event's first day with a binary search. Older days stay visible, so no lookback limit is needed for speed.
 2. **"Today" figures.** Compare event times with each day's boundaries instead of asking the calendar about every event.
 3. **Keep the loaded history.** `AppModel` keeps the events it loaded. After a save, edit, delete or undo it reads back only the event that changed. Moving between days and changing the filter reuse the same events.
-4. **Notice synced changes.** The sync engine counts each time it applies downloaded changes. The history is reloaded whenever that count has moved, so it doesn't matter which sync brought the change or who started it.
-5. **Redraw only what changed.** A refresh sets a published value only when it differs. The first refresh of a new day sets everything, because some screens show results that depend on today's date.
-6. **Measure on a real phone.** Log how long the steps of a save, a refresh and a sync take, and the longest time the main thread was blocked. They appear in the in-app log under "Performance".
+4. **Notice synced changes.** The sync engine counts each time a sync changes the stored events. The history is reloaded whenever that count has moved, so it doesn't matter which sync brought the change or who started it. A sync also downloads the records this phone has just uploaded, and those don't count. "Complete Refresh" always reloads.
+5. **Measure on a real phone.** Log how long the steps of a save, a refresh and a sync take, and the longest time the main thread was blocked. They appear in the in-app log under "Performance".
+
+No work was needed to avoid redrawing when nothing changed: `@Observable` already ignores a value equal to the current one. A test covers it.
 
 Saving stays immediate and on the main thread, so the sheet still closes only once the event is stored.
 
@@ -38,6 +39,7 @@ Saving stays immediate and on the main thread, so the sheet still closes only on
 - Strip: sleep over several days, a clock change, and events after today.
 - "Today" figures: the logging streak and events at midnight.
 - App model: which actions reload the history, and that synced changes always appear.
-- Sync engine: the count moves only when changes were applied.
+- Sync engine: the count moves for a new or edited event, but not for this phone's own uploads.
+- Stall monitor: it reports blocking work that starts straight after it does.
 
-- [ ] Complete
+- [x] Complete
