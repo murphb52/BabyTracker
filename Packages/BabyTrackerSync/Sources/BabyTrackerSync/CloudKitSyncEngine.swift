@@ -1062,6 +1062,14 @@ public final class CloudKitSyncEngine {
         switch record.recordType {
         case CloudKitConfiguration.childRecordType:
             let child = try CloudKitRecordMapper.child(from: record)
+            let reference = SyncRecordReference(recordType: .child, recordID: child.id, childID: child.id)
+            if try syncStateRepository.isPendingSync(reference),
+               let localChild = try childRepository.loadChild(id: child.id),
+               localChild.updatedAt >= child.updatedAt {
+                // Keep an edit that hasn't been uploaded yet.
+                return
+            }
+
             try childRepository.saveChild(child)
             let updatedContext = CloudKitChildContext(
                 childID: child.id,
@@ -1071,32 +1079,40 @@ public final class CloudKitSyncEngine {
             )
             try childRepository.saveCloudKitChildContext(updatedContext)
             try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(recordType: .child, recordID: child.id, childID: child.id),
+                for: reference,
                 state: .upToDate,
                 lastSyncedAt: .now,
                 lastSyncErrorCode: nil
             )
         case CloudKitConfiguration.userRecordType:
             let user = try CloudKitRecordMapper.user(from: record)
+            let reference = SyncRecordReference(recordType: .user, recordID: user.id)
+            // Profiles have no edit date to compare, so a pending edit wins.
+            guard try !syncStateRepository.isPendingSync(reference) else { return }
+
             try userIdentityRepository.saveUser(user)
             try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(recordType: .user, recordID: user.id),
+                for: reference,
                 state: .upToDate,
                 lastSyncedAt: .now,
                 lastSyncErrorCode: nil
             )
         case CloudKitConfiguration.membershipRecordType:
             let membership = CloudKitRecordMapper.membership(from: record)
+            let reference = SyncRecordReference(
+                recordType: .membership,
+                recordID: membership.id,
+                childID: membership.childID
+            )
+            // Memberships have no edit date to compare, so a pending edit wins.
+            guard try !syncStateRepository.isPendingSync(reference) else { return }
+
             logger.info("Saving membership from CloudKit — role: \(membership.role.rawValue, privacy: .public), status: \(membership.status.rawValue, privacy: .public), childID: \(membership.childID, privacy: .public)")
             AppLogger.shared.log(.info, category: "CloudKitSync", "Saving membership from CloudKit — role: \(membership.role.rawValue), status: \(membership.status.rawValue), childID: \(membership.childID)")
             // Records arrive in any order, so a caregiver can come before the owner.
             try membershipRepository.saveCloudKitMembership(membership)
             try syncStateRepository.updateSyncState(
-                for: SyncRecordReference(
-                    recordType: .membership,
-                    recordID: membership.id,
-                    childID: membership.childID
-                ),
+                for: reference,
                 state: .upToDate,
                 lastSyncedAt: .now,
                 lastSyncErrorCode: nil

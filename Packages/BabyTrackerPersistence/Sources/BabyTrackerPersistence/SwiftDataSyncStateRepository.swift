@@ -24,6 +24,11 @@ public final class SwiftDataSyncStateRepository: SyncStateRepository {
             .map(\.syncReference)
     }
 
+    public func isPendingSync(_ record: SyncRecordReference) throws -> Bool {
+        let model = try fetchModel(modelType(for: record.recordType), id: record.recordID)
+        return model?.syncStateRawValue == SyncState.pendingSync.rawValue
+    }
+
     public func updateSyncState(
         for record: SyncRecordReference,
         state: SyncState,

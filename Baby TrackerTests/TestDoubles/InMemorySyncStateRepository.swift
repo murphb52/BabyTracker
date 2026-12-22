@@ -21,6 +21,10 @@ final class InMemorySyncStateRepository: SyncStateRepository {
             .map(\.reference)
     }
 
+    func isPendingSync(_ record: SyncRecordReference) throws -> Bool {
+        store.syncStates[record.recordID]?.state == .pendingSync
+    }
+
     func updateSyncState(
         for record: SyncRecordReference,
         state: SyncState,

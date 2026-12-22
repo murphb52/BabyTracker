@@ -6,7 +6,7 @@ public enum CloudKitRecordMapper {
     static func mutableFieldKeys(for recordType: CKRecord.RecordType) -> [CKRecord.FieldKey] {
         switch recordType {
         case CloudKitConfiguration.childRecordType:
-            ["name", "birthDate", "createdAt", "createdBy", "isArchived", "preferredFeedVolumeUnit", "imageAsset", "customBottleAmounts"]
+            ["name", "birthDate", "createdAt", "updatedAt", "createdBy", "isArchived", "preferredFeedVolumeUnit", "imageAsset", "customBottleAmounts"]
         case CloudKitConfiguration.userRecordType:
             ["displayName", "createdAt", "cloudKitUserRecordName"]
         case CloudKitConfiguration.membershipRecordType:

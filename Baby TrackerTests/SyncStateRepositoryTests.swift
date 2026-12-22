@@ -106,6 +106,8 @@ struct SyncStateRepositoryTests {
 
         #expect(updated.count == SyncRecordType.allCases.count)
         #expect(Set(pendingRecords) == Set(untouched))
+        #expect(try updated.allSatisfy { try !harness.syncRepository.isPendingSync($0) })
+        #expect(try untouched.allSatisfy { try harness.syncRepository.isPendingSync($0) })
         #expect(summary.state == .pendingSync)
         #expect(summary.pendingRecordCount == untouched.count)
         #expect(summary.lastSyncAt == syncedAt)

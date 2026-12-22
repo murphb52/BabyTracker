@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 public protocol SyncStateRepository: AnyObject {
     func loadPendingRecords() throws -> [SyncRecordReference]
+    func isPendingSync(_ record: SyncRecordReference) throws -> Bool
     func updateSyncState(
         for record: SyncRecordReference,
         state: SyncState,

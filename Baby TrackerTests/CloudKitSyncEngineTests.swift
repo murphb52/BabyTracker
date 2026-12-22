@@ -897,6 +897,65 @@ struct CloudKitSyncEngineTests {
 
         #expect(try harness.eventRepository.loadTimeline(for: family.child.id, includingDeleted: false).count == 1)
     }
+
+    @Test
+    func aPullKeepsAPendingChildEdit() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        var editedChild = family.child
+        editedChild.name = "Poppy Rose"
+        editedChild.updatedAt = family.child.updatedAt.addingTimeInterval(60)
+        try harness.childRepository.saveChild(editedChild)
+
+        _ = await harness.syncEngine.refreshForeground()
+
+        let recordID = CloudKitRecordNames.childRecordID(childID: family.child.id, zoneID: family.zoneID)
+        let remoteRecord = await harness.client.record(withID: recordID)
+        #expect(try harness.childRepository.loadChild(id: family.child.id) == editedChild)
+        #expect(remoteRecord?["name"] as? String == "Poppy Rose")
+        #expect(remoteRecord?["updatedAt"] as? Date == editedChild.updatedAt)
+    }
+
+    @Test
+    func aNewerRemoteChildReplacesAnOlderPendingEdit() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        var localChild = family.child
+        localChild.name = "Older name"
+        localChild.updatedAt = family.child.updatedAt.addingTimeInterval(60)
+        var remoteChild = family.child
+        remoteChild.name = "Newer name"
+        remoteChild.updatedAt = family.child.updatedAt.addingTimeInterval(120)
+        try harness.childRepository.saveChild(localChild)
+        await harness.client.seed([
+            CloudKitRecordMapper.childRecord(from: remoteChild, zoneID: family.zoneID),
+        ])
+
+        _ = await harness.syncEngine.refreshForeground()
+
+        #expect(try harness.childRepository.loadChild(id: family.child.id)?.name == "Newer name")
+    }
+
+    @Test
+    func aPullKeepsAPendingProfileEdit() async throws {
+        let harness = SyncEngineHarness()
+        defer { harness.cleanUp() }
+        let family = try await harness.seedSyncedFamily()
+        var editedUser = try #require(try harness.userIdentityRepository.loadLocalUser())
+        editedUser = try editedUser.updating(
+            displayName: "Alexandra",
+            cloudKitUserRecordName: editedUser.cloudKitUserRecordName
+        )
+        try harness.userIdentityRepository.saveLocalUser(editedUser)
+
+        _ = await harness.syncEngine.refreshForeground()
+
+        let recordID = CloudKitRecordNames.userRecordID(userID: family.owner.id, zoneID: family.zoneID)
+        #expect(try harness.userIdentityRepository.loadLocalUser()?.displayName == "Alexandra")
+        #expect(await harness.client.record(withID: recordID)?["displayName"] as? String == "Alexandra")
+    }
 }
 
 // MARK: - Test Harness
