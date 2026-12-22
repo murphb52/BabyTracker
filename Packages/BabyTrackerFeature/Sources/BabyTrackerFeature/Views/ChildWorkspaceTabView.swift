@@ -70,7 +70,7 @@ public struct ChildWorkspaceTabView: View {
                 pendingDeleteEvent: deleteCandidate,
                 confirmDelete: performDelete,
                 cancelDelete: cancelDelete,
-                onRefresh: model.forceFullSyncRefresh,
+                onRefresh: model.refreshSyncStatus,
                 pendingReminderDate: { event in
                     guard case let .editMedication(_, medicineName, _, _, _) = event.actionPayload else { return nil }
                     return model.pendingMedicationReminders.first(where: {
