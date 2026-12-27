@@ -63,6 +63,23 @@ struct AssistantChatViewModelTests {
     }
 
     @Test
+    func changingProviderClearsTheChat() async throws {
+        let setup = AssistantSetup.preview(keys: [.claude, .openAI], consented: [.claude, .openAI])
+        let events = try AssistantFixtures.events()
+        let viewModel = AssistantChatViewModel(
+            setup: setup,
+            makeContext: { AssistantFixtures.context(events: events) }
+        )
+        viewModel.send("How many bottles?")
+        await viewModel.waitForAnswer()
+
+        setup.setProvider(.openAI)
+        viewModel.refreshConversation()
+
+        #expect(viewModel.messages.isEmpty)
+    }
+
+    @Test
     func nothingIsSentUntilSetUp() throws {
         let viewModel = AssistantChatViewModel(
             setup: .preview(),

@@ -114,14 +114,14 @@ struct AppContainer {
         let assistant = ProviderChildDataAssistant(
             credentialStore: credentialStore,
             preferenceStore: preferenceStore,
-            makeSession: { apiKey, model, tools in
+            makeSession: { _, apiKey, model, tools in
                 ClaudeSession(client: client, apiKey: apiKey, model: model, tools: tools)
             }
         )
         return AssistantSetup(
             credentialStore: credentialStore,
             preferenceStore: preferenceStore,
-            keyValidator: client,
+            makeKeyValidator: { _ in client },
             assistant: assistant
         )
     }

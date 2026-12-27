@@ -73,14 +73,16 @@ struct AssistantConversationTests {
 
     @Test
     func aNewConversationStartsWhenTheChildModelOrNotesSettingChanges() async throws {
-        let credentials = InMemoryAssistantCredentialStore(apiKey: "test-key")
+        let credentials = InMemoryAssistantCredentialStore(apiKeys: [.claude: "test-key", .openAI: "other-key"])
         let preferences = InMemoryAssistantPreferenceStore()
         var sessionCount = 0
+        var sessionKeys: [String] = []
         let assistant = ProviderChildDataAssistant(
             credentialStore: credentials,
             preferenceStore: preferences,
-            makeSession: { _, _, _ in
+            makeSession: { _, apiKey, _, _ in
                 sessionCount += 1
+                sessionKeys.append(apiKey)
                 return ScriptedModelSession(Array(repeating: .success(.init(text: "ok")), count: 4))
             }
         )
@@ -102,6 +104,11 @@ struct AssistantConversationTests {
         assistant.startNewConversation()
         try await ask(AssistantFixtures.context(events: events, includesNotes: false))
         #expect(sessionCount == 5)
+
+        preferences.provider = .openAI
+        try await ask(AssistantFixtures.context(events: events, includesNotes: false))
+        #expect(sessionCount == 6)
+        #expect(sessionKeys.last == "other-key")
     }
 
     @Test
@@ -109,7 +116,7 @@ struct AssistantConversationTests {
         let assistant = ProviderChildDataAssistant(
             credentialStore: InMemoryAssistantCredentialStore(),
             preferenceStore: InMemoryAssistantPreferenceStore(),
-            makeSession: { _, _, _ in
+            makeSession: { _, _, _, _ in
                 Issue.record("No session should be made")
                 return ScriptedModelSession([])
             }

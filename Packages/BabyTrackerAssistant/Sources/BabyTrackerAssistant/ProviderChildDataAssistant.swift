@@ -2,10 +2,11 @@ import BabyTrackerDomain
 import Foundation
 
 /// The app's assistant. It keeps one conversation, and starts a fresh one when
-/// the child, the model or the notes setting changes.
+/// the child, the provider, the model or the notes setting changes.
 @MainActor
 public final class ProviderChildDataAssistant: ChildDataAssistant {
     public typealias SessionFactory = @MainActor (
+        _ provider: AssistantProvider,
         _ apiKey: String,
         _ model: AssistantModelChoice,
         _ tools: [AssistantToolDefinition]
@@ -13,6 +14,7 @@ public final class ProviderChildDataAssistant: ChildDataAssistant {
 
     private struct Settings: Equatable {
         let childID: UUID
+        let provider: AssistantProvider
         let apiKey: String
         let model: AssistantModelChoice
         let includesNotes: Bool
@@ -39,9 +41,11 @@ public final class ProviderChildDataAssistant: ChildDataAssistant {
         context: AssistantContext,
         onProgress: @escaping @MainActor (Set<BabyEventKind>) -> Void
     ) async throws -> AssistantReply {
-        guard let apiKey = credentialStore.loadAPIKey() else { throw AssistantError.missingAPIKey }
+        let provider = preferenceStore.provider
+        guard let apiKey = credentialStore.loadAPIKey(for: provider) else { throw AssistantError.missingAPIKey }
         let current = Settings(
             childID: context.childID,
+            provider: provider,
             apiKey: apiKey,
             model: preferenceStore.modelChoice,
             includesNotes: context.includesNotes
@@ -52,7 +56,7 @@ public final class ProviderChildDataAssistant: ChildDataAssistant {
             conversation
         } else {
             AssistantConversation(
-                session: makeSession(apiKey, current.model, toolbox.definitions),
+                session: makeSession(provider, apiKey, current.model, toolbox.definitions),
                 toolbox: toolbox
             )
         }

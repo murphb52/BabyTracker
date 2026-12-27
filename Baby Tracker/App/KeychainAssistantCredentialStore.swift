@@ -2,7 +2,7 @@ import BabyTrackerDomain
 import Foundation
 import Security
 
-/// Keeps the API key on this device only: it is not synced to iCloud or
+/// Keeps API keys on this device only: they are not synced to iCloud or
 /// restored onto another phone.
 @MainActor
 final class KeychainAssistantCredentialStore: AssistantCredentialStore {
@@ -16,8 +16,8 @@ final class KeychainAssistantCredentialStore: AssistantCredentialStore {
         self.service = service
     }
 
-    func loadAPIKey() -> String? {
-        var query = baseQuery
+    func loadAPIKey(for provider: AssistantProvider) -> String? {
+        var query = baseQuery(for: provider)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
@@ -29,10 +29,10 @@ final class KeychainAssistantCredentialStore: AssistantCredentialStore {
         return String(data: data, encoding: .utf8)
     }
 
-    func saveAPIKey(_ apiKey: String) throws {
-        try removeAPIKey()
+    func saveAPIKey(_ apiKey: String, for provider: AssistantProvider) throws {
+        try removeAPIKey(for: provider)
 
-        var query = baseQuery
+        var query = baseQuery(for: provider)
         query[kSecValueData as String] = Data(apiKey.utf8)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 
@@ -40,18 +40,26 @@ final class KeychainAssistantCredentialStore: AssistantCredentialStore {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    func removeAPIKey() throws {
-        let status = SecItemDelete(baseQuery as CFDictionary)
+    func removeAPIKey(for provider: AssistantProvider) throws {
+        let status = SecItemDelete(baseQuery(for: provider) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
         }
     }
 
-    private var baseQuery: [String: Any] {
+    private func baseQuery(for provider: AssistantProvider) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: "claude-api-key",
+            kSecAttrAccount as String: account(for: provider),
         ]
+    }
+
+    private func account(for provider: AssistantProvider) -> String {
+        switch provider {
+        // The name Claude keys were saved under before there was a second provider.
+        case .claude: "claude-api-key"
+        case .openAI: "openai-api-key"
+        }
     }
 }

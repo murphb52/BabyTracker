@@ -1,21 +1,21 @@
 /// For previews and tests.
 @MainActor
 public final class InMemoryAssistantCredentialStore: AssistantCredentialStore {
-    private var apiKey: String?
+    private var apiKeys: [AssistantProvider: String]
 
-    public init(apiKey: String? = nil) {
-        self.apiKey = apiKey
+    public init(apiKeys: [AssistantProvider: String] = [:]) {
+        self.apiKeys = apiKeys
     }
 
-    public func loadAPIKey() -> String? {
-        apiKey
+    public func loadAPIKey(for provider: AssistantProvider) -> String? {
+        apiKeys[provider]
     }
 
-    public func saveAPIKey(_ apiKey: String) throws {
-        self.apiKey = apiKey
+    public func saveAPIKey(_ apiKey: String, for provider: AssistantProvider) throws {
+        apiKeys[provider] = apiKey
     }
 
-    public func removeAPIKey() throws {
-        apiKey = nil
+    public func removeAPIKey(for provider: AssistantProvider) throws {
+        apiKeys[provider] = nil
     }
 }

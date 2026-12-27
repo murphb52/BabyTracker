@@ -26,7 +26,7 @@ public final class AssistantSettingsViewModel {
         defer { isCheckingKey = false }
 
         do {
-            try await setup.saveAPIKey(trimmedKey)
+            try await setup.saveAPIKey(trimmedKey, for: setup.provider)
             keyDraft = ""
             showsConsent = !setup.hasConsent
         } catch {
@@ -36,7 +36,7 @@ public final class AssistantSettingsViewModel {
 
     public func removeKey() {
         do {
-            try setup.removeAPIKey()
+            try setup.removeAPIKey(for: setup.provider)
             errorMessage = nil
         } catch {
             errorMessage = "The key couldn't be removed. Please try again."
@@ -44,7 +44,7 @@ public final class AssistantSettingsViewModel {
     }
 
     public func acceptConsent() {
-        setup.acceptConsent()
+        setup.acceptConsent(for: setup.provider)
         showsConsent = false
     }
 
