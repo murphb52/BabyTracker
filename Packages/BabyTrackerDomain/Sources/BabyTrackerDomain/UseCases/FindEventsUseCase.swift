@@ -40,7 +40,7 @@ public struct FindEventsUseCase: UseCase {
 
     public func execute(_ input: Input) throws -> Output {
         let searchText = input.searchText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let matches = input.events
+        let found = input.events
             .filter { event in
                 !event.metadata.isDeleted
                     && input.kinds.contains(event.kind)
@@ -50,7 +50,7 @@ public struct FindEventsUseCase: UseCase {
             .sorted { $0.metadata.occurredAt > $1.metadata.occurredAt }
         let limit = min(max(1, input.limit), Self.maximumLimit)
 
-        return Output(events: Array(matches.prefix(limit)), totalMatchCount: matches.count)
+        return Output(events: Array(found.prefix(limit)), totalMatchCount: found.count)
     }
 
     private func matches(_ event: BabyEvent, _ searchText: String, _ searchesNotes: Bool) -> Bool {
