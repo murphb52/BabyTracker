@@ -107,6 +107,33 @@ All events include common metadata and event-specific data:
 
 ---
 
+## 6. Assistant (optional, off until set up)
+
+A caregiver can ask questions about logged data using their own Claude API key. Nothing is sent until they add a key and agree to what is shared. Requests go from the device directly to Anthropic; the app has no server of its own.
+
+### Sent to Anthropic when a question is asked
+- The question, and earlier messages in the same chat
+- The looked-up event types, times and amounts
+- Food and medicine names
+- The child's age (not their birth date)
+- Event notes, unless the caregiver turns this off
+
+### Never added by the app
+- Child's name, birth date or photo
+- Caregiver names
+- Internal identifiers
+
+Anything typed into a question or a note is sent as written, including names. Anthropic handles requests under the terms of the caregiver's own API account.
+
+### Kept on the device
+- **API key** - in the Keychain, for this device only, not synced to iCloud
+- **Choices** - model, notes setting, on/off and the agreed wording version
+- **Chats** - in memory only, never saved
+
+Removing the key or using Erase Everything deletes the key.
+
+---
+
 ## Data Collection Summary
 
 ### Categories
