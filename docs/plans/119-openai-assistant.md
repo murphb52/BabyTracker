@@ -126,4 +126,4 @@ OpenAI's docs site is blocked from here. API shapes and model IDs come from its 
 
 Other providers, separate model choices per provider, automatic failover between providers, streaming, and saved chats.
 
-- [ ] Complete
+- [x] Complete
