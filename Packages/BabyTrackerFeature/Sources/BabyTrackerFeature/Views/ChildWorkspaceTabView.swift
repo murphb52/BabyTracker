@@ -15,6 +15,8 @@ public struct ChildWorkspaceTabView: View {
     @State private var homeViewModel: HomeViewModel
     @State private var timelineViewModel: TimelineViewModel
     @State private var childProfileViewModel: ChildProfileViewModel
+    @State private var assistantChatViewModel: AssistantChatViewModel
+    @State private var showingAssistant = false
     @State private var quickSwapTip = ChildQuickSwapTip()
 
     public init(model: AppModel) {
@@ -24,6 +26,10 @@ public struct ChildWorkspaceTabView: View {
         _homeViewModel = State(initialValue: HomeViewModel(appModel: model))
         _timelineViewModel = State(initialValue: TimelineViewModel(appModel: model))
         _childProfileViewModel = State(initialValue: ChildProfileViewModel(appModel: model))
+        _assistantChatViewModel = State(initialValue: AssistantChatViewModel(
+            setup: model.assistantSetup,
+            makeContext: { model.makeAssistantContext() }
+        ))
     }
 
     public var body: some View {
@@ -149,6 +155,18 @@ public struct ChildWorkspaceTabView: View {
                     .accessibilityIdentifier("event-history-filter-button")
                 }
             }
+            if model.selectedWorkspaceTab == .summary,
+               model.assistantSetup.isReadyToAsk {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingAssistant = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("Ask Claude")
+                    .accessibilityIdentifier("assistant-open-button")
+                }
+            }
             if model.selectedWorkspaceTab == .timeline {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(timelineViewModel.displayMode == .day ? "Week View" : "Day View") {
@@ -175,6 +193,9 @@ public struct ChildWorkspaceTabView: View {
                     showEventSheet(for: entry)
                 }
             )
+        }
+        .sheet(isPresented: $showingAssistant) {
+            AssistantChatView(viewModel: assistantChatViewModel)
         }
         .sheet(isPresented: $showingEventFilter) {
             EventFilterView(

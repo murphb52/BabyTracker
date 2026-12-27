@@ -29,6 +29,18 @@ public struct AppSettingsView: View {
                 }
             }
 
+            Section("Assistant") {
+                NavigationLink {
+                    AssistantSettingsView(setup: model.assistantSetup)
+                } label: {
+                    settingsRow(
+                        title: "Ask Claude",
+                        value: assistantStatus,
+                        accessibilityIdentifier: "app-settings-assistant-row"
+                    )
+                }
+            }
+
             Section("Data Tools") {
                 NavigationLink {
                     ChildProfileExportView(appModel: model)
@@ -161,6 +173,12 @@ public struct AppSettingsView: View {
                 InteractiveOnboardingView(model: dm)
             }
         }
+    }
+
+    private var assistantStatus: String {
+        let setup = model.assistantSetup
+        guard setup.hasAPIKey, setup.hasConsent else { return "Not set up" }
+        return setup.isEnabled ? "On" : "Off"
     }
 
     private var appVersion: String {
