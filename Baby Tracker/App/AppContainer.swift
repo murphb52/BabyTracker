@@ -1,3 +1,4 @@
+import BabyTrackerAssistant
 import BabyTrackerDomain
 import BabyTrackerFeature
 import BabyTrackerPersistence
@@ -81,7 +82,11 @@ struct AppContainer {
             localNotificationManager: localNotificationManager,
             hapticFeedbackProvider: hapticFeedbackProvider,
             appReviewPromptStateStore: appReviewPromptStateStore,
-            appReviewRequester: appReviewRequester
+            appReviewRequester: appReviewRequester,
+            // Tests never touch the Keychain or the network.
+            assistantSetup: launchConfiguration.usesUnavailableCloudKitClient ?
+                .preview() :
+                Self.makeAssistantSetup(userDefaults: userDefaults)
         )
         let shareAcceptanceHandler = ShareAcceptanceHandler(
             syncEngine: syncEngine,
@@ -100,6 +105,25 @@ struct AppContainer {
         self.appModel = appModel
         self.shareAcceptanceHandler = shareAcceptanceHandler
         self.backgroundRefreshScheduler = backgroundRefreshScheduler
+    }
+
+    private static func makeAssistantSetup(userDefaults: UserDefaults) -> AssistantSetup {
+        let credentialStore = KeychainAssistantCredentialStore()
+        let preferenceStore = UserDefaultsAssistantPreferenceStore(userDefaults: userDefaults)
+        let client = ClaudeAPIClient()
+        let assistant = ProviderChildDataAssistant(
+            credentialStore: credentialStore,
+            preferenceStore: preferenceStore,
+            makeSession: { apiKey, model, tools in
+                ClaudeSession(client: client, apiKey: apiKey, model: model, tools: tools)
+            }
+        )
+        return AssistantSetup(
+            credentialStore: credentialStore,
+            preferenceStore: preferenceStore,
+            keyValidator: client,
+            assistant: assistant
+        )
     }
 
     static let live = AppContainer()

@@ -68,6 +68,9 @@ public final class AppModel {
     /// Saved Food entries for the selected child, in the caregiver-defined order.
     public private(set) var foodPresets: [FoodPreset] = []
 
+    /// Whether the assistant is set up. The chat itself lives elsewhere.
+    public let assistantSetup: AssistantSetup
+
     private let logger = Logger(subsystem: "com.adappt.BabyTracker", category: "AppModel")
     private let childRepository: any ChildRepository
     private let userIdentityRepository: any UserIdentityRepository
@@ -116,8 +119,10 @@ public final class AppModel {
         localNotificationManager: any LocalNotificationManaging = NoOpLocalNotificationManager(),
         hapticFeedbackProvider: any HapticFeedbackProviding = NoOpHapticFeedbackProvider(),
         appReviewPromptStateStore: any AppReviewPromptStateStoring = NoOpAppReviewPromptStateStore(),
-        appReviewRequester: any AppReviewRequesting = NoOpAppReviewRequester()
+        appReviewRequester: any AppReviewRequesting = NoOpAppReviewRequester(),
+        assistantSetup: AssistantSetup? = nil
     ) {
+        self.assistantSetup = assistantSetup ?? .preview()
         self.childRepository = childRepository
         self.userIdentityRepository = userIdentityRepository
         self.membershipRepository = membershipRepository
@@ -541,6 +546,7 @@ public final class AppModel {
 
             do {
                 try userIdentityRepository.resetAllData()
+                try assistantSetup.reset()
                 childSelectionStore.saveSelectedChildID(nil)
                 clearUndoDeleteState()
                 refresh(selecting: nil)
