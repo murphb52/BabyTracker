@@ -115,7 +115,7 @@ Then open one PR linking the issue and plan.
 **Automated.** Put the tests in `Baby TrackerTests`, because CI doesn't run the package test targets.
 - Queries: date edges, midnight sleeps, clock changes, deleted events, empty data, caps, uneven periods, and parity with `TrendsSummaryCalculator`
 - Privacy: encoded requests never contain the child's name, birth date or IDs, and contain no notes when the toggle is off
-- Conversation: several tools in one reply, bad input, round limit, cancellation, rollback, and byte-equivalent replay of unknown and thinking blocks
+- Conversation: several tools in one reply, bad input, round limit, cancellation, rollback, and unchanged replay of unknown and thinking blocks (compared as JSON values; the request is re-encoded, so not byte for byte)
 - Claude client, using a stubbed `URLProtocol`: headers, each error status, refusal and truncated replies
 - View models: consent gate, child switch, error text, and erase removing the key
 - `scripts/validate.sh`, then `graphify update .`
@@ -141,4 +141,4 @@ Questions 1-4 pass only if the numbers match. Question 3 must also state the sam
 
 OpenAI, a backend or subscription, saved chats, streaming, logging by chat, voice, and questions across several children.
 
-- [ ] Complete
+- [x] Complete
