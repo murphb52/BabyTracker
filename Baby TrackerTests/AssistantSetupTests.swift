@@ -24,19 +24,19 @@ struct AssistantSetupTests {
 
     @Test
     func aRejectedKeyIsNotSaved() async {
-        let viewModel = AssistantSettingsViewModel(setup: .preview())
+        let viewModel = AssistantAPIKeyViewModel(setup: .preview(), provider: .claude)
         viewModel.keyDraft = "invalid-key"
 
         await viewModel.saveKey()
 
         #expect(!viewModel.setup.hasAPIKey)
-        #expect(viewModel.errorMessage == AssistantErrorText.message(for: AssistantError.invalidAPIKey))
+        #expect(viewModel.errorMessage == AssistantErrorText.message(for: AssistantError.invalidAPIKey, provider: .claude))
         #expect(!viewModel.showsConsent)
     }
 
     @Test
     func savingAGoodKeyAsksForConsent() async {
-        let viewModel = AssistantSettingsViewModel(setup: .preview())
+        let viewModel = AssistantAPIKeyViewModel(setup: .preview(), provider: .claude)
         viewModel.keyDraft = "  test-key  "
 
         await viewModel.saveKey()
@@ -44,6 +44,29 @@ struct AssistantSetupTests {
         #expect(viewModel.setup.hasAPIKey)
         #expect(viewModel.showsConsent)
         #expect(viewModel.keyDraft.isEmpty)
+    }
+
+    @Test
+    func aSecondKeyAsksForItsOwnConsent() async {
+        let setup = AssistantSetup.preview(isReady: true)
+        let viewModel = AssistantAPIKeyViewModel(setup: setup, provider: .openAI)
+        viewModel.keyDraft = "test-key"
+
+        await viewModel.saveKey()
+
+        #expect(viewModel.showsConsent)
+        viewModel.acceptConsent()
+        #expect(setup.consentedProviders == [.claude, .openAI])
+        #expect(setup.provider == .claude)
+    }
+
+    @Test
+    func errorsNameTheProviderThatWasAsked() {
+        let claude = AssistantErrorText.message(for: AssistantError.overloaded, provider: .claude)
+        let openAI = AssistantErrorText.message(for: AssistantError.overloaded, provider: .openAI)
+
+        #expect(claude.contains("Claude"))
+        #expect(openAI.contains("OpenAI"))
     }
 
     @Test

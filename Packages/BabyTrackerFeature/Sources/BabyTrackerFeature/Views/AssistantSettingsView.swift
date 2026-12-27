@@ -2,88 +2,111 @@ import BabyTrackerDomain
 import SwiftUI
 
 public struct AssistantSettingsView: View {
-    @State private var viewModel: AssistantSettingsViewModel
+    private let setup: AssistantSetup
+    @State private var showsConsent = false
 
     public init(setup: AssistantSetup) {
-        _viewModel = State(initialValue: AssistantSettingsViewModel(setup: setup))
+        self.setup = setup
     }
 
     public var body: some View {
         Form {
-            if viewModel.setup.hasAPIKey {
-                optionsSections
-            } else {
-                keyEntrySection
+            apiKeysSection
+
+            if setup.providersWithKey.count > 1 {
+                providerSection
+            }
+
+            if setup.hasAPIKey {
+                useSection
+            }
+
+            modelSection
+
+            if setup.hasAPIKey {
+                notesSection
             }
         }
         .navigationTitle("Assistant")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $viewModel.showsConsent) {
+        .sheet(isPresented: $showsConsent) {
             AssistantConsentView(
-                includesNotes: viewModel.setup.includesNotes,
-                accept: viewModel.acceptConsent,
-                decline: { viewModel.showsConsent = false }
+                provider: setup.provider,
+                includesNotes: setup.includesNotes,
+                accept: {
+                    setup.acceptConsent(for: setup.provider)
+                    showsConsent = false
+                },
+                decline: { showsConsent = false }
             )
         }
     }
 
-    private var keyEntrySection: some View {
+    private var apiKeysSection: some View {
         Section {
-            SecureField("Claude API key", text: $viewModel.keyDraft)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("assistant-api-key-field")
-
-            Button {
-                Task { await viewModel.saveKey() }
-            } label: {
-                if viewModel.isCheckingKey {
-                    ProgressView()
-                } else {
-                    Text("Check and Save")
+            ForEach(AssistantProvider.allCases, id: \.self) { provider in
+                NavigationLink {
+                    AssistantAPIKeyView(setup: setup, provider: provider)
+                } label: {
+                    LabeledContent(
+                        AssistantProviderText.name(provider),
+                        value: setup.hasAPIKey(for: provider) ? "Added" : "Not added"
+                    )
                 }
-            }
-            .disabled(!viewModel.canSaveKey)
-            .accessibilityIdentifier("assistant-save-key-button")
-
-            if let message = viewModel.errorMessage {
-                Text(message)
-                    .foregroundStyle(.red)
+                .accessibilityIdentifier("assistant-key-row-\(provider.rawValue)")
             }
         } header: {
-            Text("Ask questions about your data")
+            Text("API Keys")
         } footer: {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Use your own Claude API key. Each question is billed to your API account, which is separate from a Claude Pro or Max subscription.")
-                Text("The key is kept in this device's Keychain.")
-                Link("Get a key from the Claude Console", destination: URL(string: "https://platform.claude.com/settings/keys")!)
+            Text("Ask questions about your data with your own Claude or OpenAI API key.")
+        }
+    }
+
+    private var providerSection: some View {
+        Section {
+            Picker("Provider", selection: Binding(
+                get: { setup.provider },
+                set: { provider in
+                    setup.setProvider(provider)
+                    showsConsent = !setup.hasConsent
+                }
+            )) {
+                ForEach(AssistantProvider.allCases, id: \.self) { provider in
+                    Text(AssistantProviderText.name(provider)).tag(provider)
+                }
             }
+        } header: {
+            Text("Answer With")
+        } footer: {
+            Text("Changing this starts a new chat.")
         }
     }
 
     @ViewBuilder
-    private var optionsSections: some View {
-        if viewModel.setup.hasConsent {
+    private var useSection: some View {
+        if setup.hasConsent {
             Section {
                 Toggle("Use Assistant", isOn: Binding(
-                    get: { viewModel.setup.isEnabled },
-                    set: viewModel.setup.setEnabled
+                    get: { setup.isEnabled },
+                    set: setup.setEnabled
                 ))
             } footer: {
                 Text("Ask from the button at the top of the Summary tab.")
             }
         } else {
             Section {
-                Button("Review What Is Shared") { viewModel.showsConsent = true }
+                Button("Review What Is Shared") { showsConsent = true }
             } footer: {
                 Text("Nothing is sent until you allow it.")
             }
         }
+    }
 
+    private var modelSection: some View {
         Section {
             Picker("Model", selection: Binding(
-                get: { viewModel.setup.modelChoice },
-                set: viewModel.setup.setModelChoice
+                get: { setup.modelChoice },
+                set: setup.setModelChoice
             )) {
                 Text("Most capable").tag(AssistantModelChoice.mostCapable)
                 Text("Balanced").tag(AssistantModelChoice.balanced)
@@ -92,36 +115,40 @@ public struct AssistantSettingsView: View {
         } footer: {
             Text("More capable models cost more for each question.")
         }
+    }
 
+    private var notesSection: some View {
         Section {
             Toggle("Include Notes", isOn: Binding(
-                get: { viewModel.setup.includesNotes },
-                set: viewModel.setup.setIncludesNotes
+                get: { setup.includesNotes },
+                set: setup.setIncludesNotes
             ))
         } footer: {
             Text("Notes can help with questions like which food came before a rash, but may contain names.")
         }
-
-        Section {
-            Button("Remove API Key", role: .destructive, action: viewModel.removeKey)
-                .accessibilityIdentifier("assistant-remove-key-button")
-
-            if let message = viewModel.errorMessage {
-                Text(message)
-                    .foregroundStyle(.red)
-            }
-        }
     }
 }
 
-#Preview("Not set up") {
+#Preview("No keys") {
     NavigationStack {
         AssistantSettingsView(setup: .preview())
     }
 }
 
-#Preview("Set up") {
+#Preview("One key") {
     NavigationStack {
         AssistantSettingsView(setup: .preview(isReady: true))
+    }
+}
+
+#Preview("Both keys") {
+    NavigationStack {
+        AssistantSettingsView(setup: .preview(keys: [.claude, .openAI], consented: [.claude, .openAI]))
+    }
+}
+
+#Preview("Not yet allowed") {
+    NavigationStack {
+        AssistantSettingsView(setup: .preview(keys: [.claude, .openAI], consented: []))
     }
 }

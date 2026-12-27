@@ -1,18 +1,21 @@
+import BabyTrackerDomain
 import Observation
 
-/// State for entering and checking an API key.
+/// State for adding, checking and removing one provider's API key.
 @MainActor
 @Observable
-public final class AssistantSettingsViewModel {
+public final class AssistantAPIKeyViewModel {
     public var keyDraft = ""
     public var showsConsent = false
     public private(set) var isCheckingKey = false
     public private(set) var errorMessage: String?
 
     public let setup: AssistantSetup
+    public let provider: AssistantProvider
 
-    public init(setup: AssistantSetup) {
+    public init(setup: AssistantSetup, provider: AssistantProvider) {
         self.setup = setup
+        self.provider = provider
     }
 
     public var canSaveKey: Bool {
@@ -26,17 +29,17 @@ public final class AssistantSettingsViewModel {
         defer { isCheckingKey = false }
 
         do {
-            try await setup.saveAPIKey(trimmedKey, for: setup.provider)
+            try await setup.saveAPIKey(trimmedKey, for: provider)
             keyDraft = ""
-            showsConsent = !setup.hasConsent
+            showsConsent = !setup.hasConsent(for: provider)
         } catch {
-            errorMessage = AssistantErrorText.message(for: error)
+            errorMessage = AssistantErrorText.message(for: error, provider: provider)
         }
     }
 
     public func removeKey() {
         do {
-            try setup.removeAPIKey(for: setup.provider)
+            try setup.removeAPIKey(for: provider)
             errorMessage = nil
         } catch {
             errorMessage = "The key couldn't be removed. Please try again."
@@ -44,7 +47,7 @@ public final class AssistantSettingsViewModel {
     }
 
     public func acceptConsent() {
-        setup.acceptConsent(for: setup.provider)
+        setup.acceptConsent(for: provider)
         showsConsent = false
     }
 

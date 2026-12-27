@@ -110,18 +110,31 @@ struct AppContainer {
     private static func makeAssistantSetup(userDefaults: UserDefaults) -> AssistantSetup {
         let credentialStore = KeychainAssistantCredentialStore()
         let preferenceStore = UserDefaultsAssistantPreferenceStore(userDefaults: userDefaults)
-        let client = ClaudeAPIClient()
+        let claude = ClaudeAPIClient()
+        let openAI = OpenAIAPIClient()
         let assistant = ProviderChildDataAssistant(
             credentialStore: credentialStore,
             preferenceStore: preferenceStore,
-            makeSession: { _, apiKey, model, tools in
-                ClaudeSession(client: client, apiKey: apiKey, model: model, tools: tools)
+            makeSession: { provider, apiKey, model, tools -> any AssistantModelSession in
+                switch provider {
+                case .claude:
+                    return ClaudeSession(client: claude, apiKey: apiKey, model: model, tools: tools)
+                case .openAI:
+                    return OpenAISession(client: openAI, apiKey: apiKey, model: model, tools: tools)
+                }
             }
         )
         return AssistantSetup(
             credentialStore: credentialStore,
             preferenceStore: preferenceStore,
-            makeKeyValidator: { _ in client },
+            makeKeyValidator: { provider -> any AssistantKeyValidating in
+                switch provider {
+                case .claude:
+                    return claude
+                case .openAI:
+                    return openAI
+                }
+            },
             assistant: assistant
         )
     }

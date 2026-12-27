@@ -1,12 +1,20 @@
+import BabyTrackerDomain
 import SwiftUI
 
-/// Shown before anything is sent to Anthropic.
+/// Shown before anything is sent to a provider.
 public struct AssistantConsentView: View {
+    let provider: AssistantProvider
     let includesNotes: Bool
     let accept: () -> Void
     let decline: () -> Void
 
-    public init(includesNotes: Bool, accept: @escaping () -> Void, decline: @escaping () -> Void) {
+    public init(
+        provider: AssistantProvider,
+        includesNotes: Bool,
+        accept: @escaping () -> Void,
+        decline: @escaping () -> Void
+    ) {
+        self.provider = provider
         self.includesNotes = includesNotes
         self.accept = accept
         self.decline = decline
@@ -16,7 +24,7 @@ public struct AssistantConsentView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("When you ask a question, the data needed to answer it is sent to Anthropic, the company that makes Claude, using your own API key.")
+                    Text("When you ask a question, the data needed to answer it is sent to \(AssistantProviderText.recipient(provider)), using your own API key.")
                 }
 
                 Section("What is sent") {
@@ -36,8 +44,11 @@ public struct AssistantConsentView: View {
 
                 Section {
                     Text("Anything you type, in a question or a note, is sent as written, including names.")
-                    Text("This is health information. Anthropic handles it under the terms of your API account, and may keep it for a period.")
-                    Link("Anthropic's privacy policy", destination: URL(string: "https://www.anthropic.com/legal/privacy")!)
+                    Text("This is health information. \(AssistantProviderText.company(provider)) handles it under the terms of your API account, and may keep it for a period.")
+                    Link(
+                        "\(AssistantProviderText.company(provider))'s privacy policy",
+                        destination: AssistantProviderText.privacyPolicy(provider)
+                    )
                 }
             }
             .navigationTitle("Before you ask")
@@ -55,10 +66,10 @@ public struct AssistantConsentView: View {
     }
 }
 
-#Preview("Notes included") {
-    AssistantConsentView(includesNotes: true, accept: {}, decline: {})
+#Preview("Claude, notes included") {
+    AssistantConsentView(provider: .claude, includesNotes: true, accept: {}, decline: {})
 }
 
-#Preview("Notes off") {
-    AssistantConsentView(includesNotes: false, accept: {}, decline: {})
+#Preview("OpenAI, notes off") {
+    AssistantConsentView(provider: .openAI, includesNotes: false, accept: {}, decline: {})
 }

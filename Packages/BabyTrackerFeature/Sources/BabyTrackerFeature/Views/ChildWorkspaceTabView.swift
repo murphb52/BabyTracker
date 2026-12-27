@@ -163,7 +163,7 @@ public struct ChildWorkspaceTabView: View {
                     } label: {
                         Image(systemName: "sparkles")
                     }
-                    .accessibilityLabel("Ask Claude")
+                    .accessibilityLabel("Ask AI")
                     .accessibilityIdentifier("assistant-open-button")
                 }
             }

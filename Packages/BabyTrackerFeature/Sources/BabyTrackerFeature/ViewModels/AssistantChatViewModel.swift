@@ -74,6 +74,8 @@ public final class AssistantChatViewModel {
         refreshConversation()
         guard let context = makeContext() else { return }
 
+        // Errors name whoever was asked, even if the choice changes meanwhile.
+        let provider = setup.provider
         messages.append(AssistantChatMessage(kind: .question, text: question))
         isAnswering = true
         progressText = "Thinking…"
@@ -94,7 +96,7 @@ public final class AssistantChatViewModel {
             } catch {
                 // A stopped question has already been tidied up.
                 guard !Task.isCancelled else { return }
-                messages.append(AssistantChatMessage(kind: .error, text: AssistantErrorText.message(for: error)))
+                messages.append(AssistantChatMessage(kind: .error, text: AssistantErrorText.message(for: error, provider: provider)))
             }
             isAnswering = false
         }

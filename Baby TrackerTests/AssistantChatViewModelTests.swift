@@ -26,7 +26,7 @@ struct AssistantChatViewModelTests {
         viewModel.send("please fail")
         await viewModel.waitForAnswer()
 
-        #expect(viewModel.messages.last?.text == AssistantErrorText.message(for: AssistantError.overloaded))
+        #expect(viewModel.messages.last?.text == AssistantErrorText.message(for: AssistantError.overloaded, provider: .claude))
         #expect(viewModel.retryQuestion == "please fail")
     }
 

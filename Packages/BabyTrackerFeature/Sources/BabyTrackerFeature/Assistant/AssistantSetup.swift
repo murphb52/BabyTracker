@@ -46,6 +46,14 @@ public final class AssistantSetup {
         consentedProviders.contains(provider)
     }
 
+    public func hasAPIKey(for provider: AssistantProvider) -> Bool {
+        providersWithKey.contains(provider)
+    }
+
+    public func hasConsent(for provider: AssistantProvider) -> Bool {
+        consentedProviders.contains(provider)
+    }
+
     /// Nothing is sent unless all three are true.
     public var isReadyToAsk: Bool {
         hasAPIKey && hasConsent && isEnabled
