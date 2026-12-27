@@ -71,7 +71,7 @@ public final class OpenAISession: AssistantModelSession {
                 "content": .array([.object(["type": .string("input_text"), "text": .string(text)])]),
             ])]
         case let .toolResults(results):
-            results.map { result in
+            results.map { result -> JSONValue in
                 .object([
                     "type": .string("function_call_output"),
                     "call_id": .string(result.callID),
