@@ -109,9 +109,9 @@ All events include common metadata and event-specific data:
 
 ## 6. Assistant (optional, off until set up)
 
-A caregiver can ask questions about logged data using their own Claude API key. Nothing is sent until they add a key and agree to what is shared. Requests go from the device directly to Anthropic; the app has no server of its own.
+A caregiver can ask questions about logged data using their own API key for Claude (from Anthropic), OpenAI, or both. Nothing is sent to a provider until the caregiver adds a key for it and agrees to what is shared with it. Consent is separate for each. Requests go from the device directly to the chosen provider; the app has no server of its own.
 
-### Sent to Anthropic when a question is asked
+### Sent to the chosen provider when a question is asked
 - The question, and earlier messages in the same chat
 - The looked-up event types, times and amounts
 - Food and medicine names
@@ -123,14 +123,18 @@ A caregiver can ask questions about logged data using their own Claude API key. 
 - Caregiver names
 - Internal identifiers
 
-Anything typed into a question or a note is sent as written, including names. Anthropic handles requests under the terms of the caregiver's own API account.
+Anything typed into a question or a note is sent as written, including names. The provider handles requests under the terms of the caregiver's own API account.
+
+### Kept by the provider
+- **OpenAI** - the app asks OpenAI not to store responses (`store: false`). OpenAI may still keep requests in abuse-monitoring logs, for up to 30 days by default.
+- **Anthropic** - may keep requests for a period under its own terms.
 
 ### Kept on the device
-- **API key** - in the Keychain, for this device only, not synced to iCloud
-- **Choices** - model, notes setting, on/off and the agreed wording version
+- **API keys** - in the Keychain, for this device only, not synced to iCloud
+- **Choices** - provider, model, notes setting, on/off and the wording version agreed for each provider
 - **Chats** - in memory only, never saved
 
-Removing the key or using Erase Everything deletes the key.
+Removing a key deletes it. Erase Everything deletes both.
 
 ---
 
