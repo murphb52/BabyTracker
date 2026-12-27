@@ -77,7 +77,12 @@ public final class AssistantChatViewModel {
         isAnswering = true
         progressText = "Thinking…"
 
+        let previous = task
         task = Task {
+            // A stopped question must finish rolling back before the next one
+            // is added to the conversation.
+            await previous?.value
+            guard !Task.isCancelled else { return }
             do {
                 let reply = try await setup.assistant.ask(question, context: context) { [weak self] kinds in
                     guard !kinds.isEmpty else { return }

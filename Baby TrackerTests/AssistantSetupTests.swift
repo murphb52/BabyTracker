@@ -1,6 +1,6 @@
 @testable import Baby_Tracker
 import BabyTrackerDomain
-import BabyTrackerFeature
+@testable import BabyTrackerFeature
 import Foundation
 import Testing
 
@@ -57,6 +57,22 @@ struct AssistantSetupTests {
         #expect(!setup.hasConsent)
         #expect(setup.includesNotes)
         #expect(setup.modelChoice == .mostCapable)
+    }
+
+    @Test
+    func eraseEverythingRemovesTheKey() async throws {
+        let model = AppModel.makeInMemoryDemoModel()
+        model.createLocalUser(displayName: "Tester")
+        try await model.assistantSetup.saveAPIKey("test-key")
+        model.assistantSetup.acceptConsent()
+
+        model.nukeAllData()
+        for _ in 0..<200 where model.assistantSetup.hasAPIKey {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(!model.assistantSetup.hasAPIKey)
+        #expect(!model.assistantSetup.hasConsent)
     }
 
     @Test
