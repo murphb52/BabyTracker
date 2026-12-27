@@ -1,29 +1,20 @@
 import BabyTrackerDomain
 import Foundation
-import os
 
 /// Talks to the Claude API over HTTPS. There is no official Swift SDK.
-///
-/// Keys, questions, answers and event data are never logged: only status codes
-/// and request IDs.
 public struct ClaudeAPIClient: AssistantKeyValidating {
     private static let baseURL = URL(string: "https://api.anthropic.com/v1/")!
     private static let apiVersion = "2026-10-21"
     private static let fallbackBeta = "server-side-fallback-2026-07-01"
 
-    private let session: URLSession
-    private let logger = Logger(subsystem: "com.adappt.BabyTracker", category: "Assistant")
+    private let transport: AssistantHTTPTransport
 
     public init(session: URLSession = ClaudeAPIClient.makeSession()) {
-        self.session = session
+        transport = AssistantHTTPTransport(session: session)
     }
 
-    /// Nothing is cached on disk, and a slow answer is given five minutes.
     public static func makeSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 300
-        configuration.timeoutIntervalForResource = 300
-        return URLSession(configuration: configuration)
+        AssistantHTTPTransport.makeSession()
     }
 
     /// Looking a model up uses no tokens, and proves the key can use it.
@@ -62,32 +53,8 @@ public struct ClaudeAPIClient: AssistantKeyValidating {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            throw Self.assistantError(for: error)
-        }
-
-        guard let response = response as? HTTPURLResponse else { throw AssistantError.failed }
-        guard (200..<300).contains(response.statusCode) else {
-            let requestID = response.value(forHTTPHeaderField: "request-id") ?? "none"
-            logger.error("Claude request failed: \(response.statusCode) \(requestID, privacy: .public)")
-            throw Self.assistantError(forStatus: response.statusCode)
-        }
-        return data
-    }
-
-    private static func assistantError(for error: URLError) -> Error {
-        switch error.code {
-        case .cancelled:
-            CancellationError()
-        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
-             .dataNotAllowed, .internationalRoamingOff:
-            AssistantError.offline
-        default:
-            AssistantError.failed
+        try await transport.send(request, requestIDHeader: "request-id") { status, _ in
+            Self.assistantError(forStatus: status)
         }
     }
 

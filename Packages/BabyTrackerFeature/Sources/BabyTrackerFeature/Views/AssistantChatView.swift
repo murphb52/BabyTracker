@@ -40,7 +40,7 @@ public struct AssistantChatView: View {
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom) { inputBar }
-            .navigationTitle("Ask Claude")
+            .navigationTitle("Ask AI")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -97,7 +97,7 @@ public struct AssistantChatView: View {
                 }
             }
 
-            Text("Claude can be wrong. This isn't medical advice.")
+            Text("\(AssistantProviderText.name(viewModel.setup.provider)) can be wrong. This isn't medical advice.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -125,6 +125,13 @@ public struct AssistantChatView: View {
                 evidence: [AssistantEvidence(kinds: [.bottleFeed], range: nil, matchCount: 4)]
             ),
         ],
+        makeContext: { AssistantPreviewContext.make() }
+    ))
+}
+
+#Preview("OpenAI") {
+    AssistantChatView(viewModel: AssistantChatViewModel(
+        setup: .preview(keys: [.openAI], consented: [.openAI]),
         makeContext: { AssistantPreviewContext.make() }
     ))
 }

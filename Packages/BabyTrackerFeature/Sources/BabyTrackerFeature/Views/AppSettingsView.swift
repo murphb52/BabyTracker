@@ -34,7 +34,7 @@ public struct AppSettingsView: View {
                     AssistantSettingsView(setup: model.assistantSetup)
                 } label: {
                     settingsRow(
-                        title: "Ask Claude",
+                        title: "Ask AI",
                         value: assistantStatus,
                         accessibilityIdentifier: "app-settings-assistant-row"
                     )

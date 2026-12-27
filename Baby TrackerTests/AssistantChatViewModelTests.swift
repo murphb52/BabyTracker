@@ -26,7 +26,7 @@ struct AssistantChatViewModelTests {
         viewModel.send("please fail")
         await viewModel.waitForAnswer()
 
-        #expect(viewModel.messages.last?.text == AssistantErrorText.message(for: AssistantError.overloaded))
+        #expect(viewModel.messages.last?.text == AssistantErrorText.message(for: AssistantError.overloaded, provider: .claude))
         #expect(viewModel.retryQuestion == "please fail")
     }
 
@@ -59,6 +59,23 @@ struct AssistantChatViewModelTests {
 
         childID = UUID()
         viewModel.refreshConversation()
+        #expect(viewModel.messages.isEmpty)
+    }
+
+    @Test
+    func changingProviderClearsTheChat() async throws {
+        let setup = AssistantSetup.preview(keys: [.claude, .openAI], consented: [.claude, .openAI])
+        let events = try AssistantFixtures.events()
+        let viewModel = AssistantChatViewModel(
+            setup: setup,
+            makeContext: { AssistantFixtures.context(events: events) }
+        )
+        viewModel.send("How many bottles?")
+        await viewModel.waitForAnswer()
+
+        setup.setProvider(.openAI)
+        viewModel.refreshConversation()
+
         #expect(viewModel.messages.isEmpty)
     }
 

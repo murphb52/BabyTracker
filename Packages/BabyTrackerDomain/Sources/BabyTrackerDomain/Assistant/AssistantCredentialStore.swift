@@ -1,7 +1,7 @@
-/// Keeps the caregiver's own API key.
+/// Keeps the caregiver's own API keys.
 @MainActor
 public protocol AssistantCredentialStore: AnyObject {
-    func loadAPIKey() -> String?
-    func saveAPIKey(_ apiKey: String) throws
-    func removeAPIKey() throws
+    func loadAPIKey(for provider: AssistantProvider) -> String?
+    func saveAPIKey(_ apiKey: String, for provider: AssistantProvider) throws
+    func removeAPIKey(for provider: AssistantProvider) throws
 }

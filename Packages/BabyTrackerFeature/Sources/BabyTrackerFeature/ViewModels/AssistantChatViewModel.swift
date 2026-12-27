@@ -3,12 +3,13 @@ import Foundation
 import Observation
 
 /// The chat on screen. It is kept in memory only, and cleared when the child,
-/// the model or the notes setting changes.
+/// the provider, the model or the notes setting changes.
 @MainActor
 @Observable
 public final class AssistantChatViewModel {
     private struct ConversationKey: Equatable {
         let childID: UUID
+        let provider: AssistantProvider
         let model: AssistantModelChoice
         let includesNotes: Bool
     }
@@ -73,6 +74,8 @@ public final class AssistantChatViewModel {
         refreshConversation()
         guard let context = makeContext() else { return }
 
+        // Errors name whoever was asked, even if the choice changes meanwhile.
+        let provider = setup.provider
         messages.append(AssistantChatMessage(kind: .question, text: question))
         isAnswering = true
         progressText = "Thinking…"
@@ -93,7 +96,7 @@ public final class AssistantChatViewModel {
             } catch {
                 // A stopped question has already been tidied up.
                 guard !Task.isCancelled else { return }
-                messages.append(AssistantChatMessage(kind: .error, text: AssistantErrorText.message(for: error)))
+                messages.append(AssistantChatMessage(kind: .error, text: AssistantErrorText.message(for: error, provider: provider)))
             }
             isAnswering = false
         }
@@ -136,6 +139,11 @@ public final class AssistantChatViewModel {
     }
 
     private func conversationKey(for context: AssistantContext) -> ConversationKey {
-        ConversationKey(childID: context.childID, model: setup.modelChoice, includesNotes: context.includesNotes)
+        ConversationKey(
+            childID: context.childID,
+            provider: setup.provider,
+            model: setup.modelChoice,
+            includesNotes: context.includesNotes
+        )
     }
 }
